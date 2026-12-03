@@ -618,11 +618,29 @@ FROM kcerts AS allcerts
 LABEL org.opencontainers.image.title="ACL2 (all regression books certified)"
 LABEL org.opencontainers.image.description="ACL2 theorem prover built on SBCL, with all regression books certified and the STP and Z3 solvers included"
 
+# Build order only, to limit memory use: doc/top, which builds the manual
+# and needs about 15 GB at its peak, waits until every other book of the
+# regression is certified, so that it runs alone at the end.  The kcerts
+# stage has already certified most of the books doc/top includes, so
+# without this rule doc/top starts while much of the regression is still
+# running, and on a machine with 24 GB of memory the out-of-memory killer
+# stopped it.  The rule uses books/GNUmakefile's own definition of the
+# regression, so make reads this file after GNUmakefile (a second -f), for
+# the regression below only.  The prerequisites are order-only ('|'): no
+# certificate depends on another because of this rule.  (No book depends on
+# doc/top, so it can wait for all of them.)
+COPY <<'EOF' /usr/local/share/acl2-allcerts-order.mk
+# Read by make after books/GNUmakefile; see the Dockerfile's allcerts stage.
+doc/top.cert: | $(filter-out doc/top.cert,$(filter-out $(SLOW_BOOKS),$(OK_CERTS)))
+EOF
+
 ARG CERT_JOBS=
 
 RUN J="${CERT_JOBS:-$(nproc)}" && \
     echo "Certifying the full regression suite with -j${J}..." && \
-    certify-books-and-clean make -j"${J}" regression ACL2="${ACL2}"
+    certify-books-and-clean make -j"${J}" \
+      -f GNUmakefile -f /usr/local/share/acl2-allcerts-order.mk \
+      regression ACL2="${ACL2}"
 
 # ---- Agent documentation corpus ----
 # Convert the built manual (a byproduct of certifying doc/top above) into
