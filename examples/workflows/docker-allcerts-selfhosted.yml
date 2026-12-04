@@ -32,6 +32,7 @@
 #   - STP (for Axe) and Z3 (for Smtlink)
 #   - all books of the standard "make regression" suite certified
 #   - certification artifacts not needed by include-book removed
+#   - the files Emacs's acl2-doc reads for the full manual
 #   - the xdoc agent corpus
 #
 # Both platforms are built on self-hosted runners, at the same time (a full
@@ -74,6 +75,17 @@
 # public image; artifacts are only as private as the repository that runs
 # the workflow.
 #
+# QUICK TEST: dispatching with quick_test checked builds the same images,
+# but certifies only a few books in place of each certification step
+# (QUICK_TEST_KCERTS_BOOKS in place of kestrel/top and QUICK_TEST_BOOKS in
+# place of the regression; see env below), leaves out the agent corpus and
+# does not publish one, and pushes to acl2-allcerts-test and
+# acl2-kcerts-test instead (TEST_IMAGE_NAME, TEST_KCERTS_IMAGE_NAME), so it
+# can never replace a real image.  Use it to try a Dockerfile or workflow
+# change on both platforms in a fraction of the time; delete the test
+# packages' versions when done.  ghcr.io creates those packages private on
+# their first push: 'docker login ghcr.io' to pull from them.
+#
 # The build is STRICT: if any book fails to certify, that platform's build
 # fails, and no manifest is pushed and no corpus is published.  The
 # regression runs with make -k, so all failures are reported in one run;
@@ -111,6 +123,10 @@ on:
         description: 'Push to registry?'
         type: boolean
         default: true
+      quick_test:
+        description: 'Quick test: certify only a few books, no corpus, push to acl2-allcerts-test and acl2-kcerts-test'
+        type: boolean
+        default: false
 
 env:
   PUBLIC_REPO: KestrelInstitute/acl2-docker
@@ -119,6 +135,19 @@ env:
   REGISTRY: ghcr.io
   IMAGE_NAME: kestrelinstitute/acl2-allcerts
   KCERTS_IMAGE_NAME: kestrelinstitute/acl2-kcerts
+  # For quick_test (see the header): where the images go, and the books
+  # certified in place of kestrel/top and of the regression.  Each of the
+  # regression books uses one of the image's solver configurations (Axe's
+  # STP, Smtlink's Python Z3 bindings, Smtlink 3's z3), and
+  # defthm-stp-tests is certified on top of the kcerts book, as the
+  # regression is certified on top of the kcerts stage.
+  TEST_IMAGE_NAME: kestrelinstitute/acl2-allcerts-test
+  TEST_KCERTS_IMAGE_NAME: kestrelinstitute/acl2-kcerts-test
+  QUICK_TEST_KCERTS_BOOKS: kestrel/axe/stp-clause-processor
+  QUICK_TEST_BOOKS: >-
+    kestrel/axe/defthm-stp-tests
+    projects/smtlink/examples/examples
+    workshops/2026/chen-greenstreet-seltzer/examples/smtlink3-examples
 
 permissions:
   # Nothing writes to this repository.  (The publish-corpus job uploads to
@@ -140,6 +169,11 @@ jobs:
       image_tag: ${{ steps.resolve.outputs.image_tag }}
       docker_ref: ${{ steps.resolve.outputs.docker_ref }}
       docker_commit: ${{ steps.resolve.outputs.docker_commit }}
+      quick_test: ${{ steps.resolve.outputs.quick_test }}
+      image_name: ${{ steps.resolve.outputs.image_name }}
+      kcerts_image_name: ${{ steps.resolve.outputs.kcerts_image_name }}
+      kcerts_books: ${{ steps.resolve.outputs.kcerts_books }}
+      regression_books: ${{ steps.resolve.outputs.regression_books }}
     steps:
       - name: Resolve ACL2 and acl2-docker commits
         id: resolve
@@ -213,6 +247,24 @@ jobs:
           echo "docker_commit=${DOCKER_COMMIT}" >> $GITHUB_OUTPUT
           echo "Building from ${PUBLIC_REPO} ${DOCKER_REF} = ${DOCKER_COMMIT}"
 
+          # The image names and the reduced book lists are decided together,
+          # here and nowhere else, so that a quick test build can only ever
+          # be pushed to the test packages.
+          if [ "${{ inputs.quick_test }}" = "true" ]; then
+            echo "quick_test=true" >> $GITHUB_OUTPUT
+            echo "image_name=${TEST_IMAGE_NAME}" >> $GITHUB_OUTPUT
+            echo "kcerts_image_name=${TEST_KCERTS_IMAGE_NAME}" >> $GITHUB_OUTPUT
+            echo "kcerts_books=${QUICK_TEST_KCERTS_BOOKS}" >> $GITHUB_OUTPUT
+            echo "regression_books=${QUICK_TEST_BOOKS}" >> $GITHUB_OUTPUT
+            echo "QUICK TEST: certifying ${QUICK_TEST_KCERTS_BOOKS} in place of kestrel/top and ${QUICK_TEST_BOOKS} in place of the regression; images ${TEST_IMAGE_NAME}, ${TEST_KCERTS_IMAGE_NAME}"
+          else
+            echo "quick_test=false" >> $GITHUB_OUTPUT
+            echo "image_name=${IMAGE_NAME}" >> $GITHUB_OUTPUT
+            echo "kcerts_image_name=${KCERTS_IMAGE_NAME}" >> $GITHUB_OUTPUT
+            echo "kcerts_books=" >> $GITHUB_OUTPUT
+            echo "regression_books=" >> $GITHUB_OUTPUT
+          fi
+
   # ==========================================================================
   # Job 2: Build the amd64 images (self-hosted Ubuntu x86-64 runner)
   # ==========================================================================
@@ -269,15 +321,16 @@ jobs:
           platforms: linux/amd64
           load: true
           push: false
-          tags: ${{ env.REGISTRY }}/${{ env.KCERTS_IMAGE_NAME }}:${{ needs.resolve-commit.outputs.image_tag }}-amd64
+          tags: ${{ env.REGISTRY }}/${{ needs.resolve-commit.outputs.kcerts_image_name }}:${{ needs.resolve-commit.outputs.image_tag }}-amd64
           build-args: |
             ACL2_COMMIT=${{ needs.resolve-commit.outputs.acl2_commit }}
             ACL2_BUILD_TYPE=${{ needs.resolve-commit.outputs.build_type }}
             CERT_JOBS=${{ inputs.cert_jobs }}
+            KCERTS_BOOKS=${{ needs.resolve-commit.outputs.kcerts_books }}
           labels: |
             org.opencontainers.image.revision=${{ needs.resolve-commit.outputs.acl2_commit }}
             org.opencontainers.image.source=https://github.com/acl2/acl2
-            org.opencontainers.image.description=ACL2 ${{ needs.resolve-commit.outputs.image_tag }} on SBCL, kestrel/top books certified, with STP and Z3
+            org.opencontainers.image.description=${{ needs.resolve-commit.outputs.quick_test == 'true' && format('QUICK TEST BUILD, only {0} certified. ', needs.resolve-commit.outputs.kcerts_books) || '' }}ACL2 ${{ needs.resolve-commit.outputs.image_tag }} on SBCL, kestrel/top books certified, with STP and Z3
 
       # Pushes are separate from the builds so that a failed push can be
       # retried: ghcr.io occasionally rejects a push after all its layers
@@ -286,7 +339,7 @@ jobs:
       - name: Push kcerts amd64 image
         if: ${{ inputs.push_to_registry }}
         env:
-          IMAGE_REF: ${{ env.REGISTRY }}/${{ env.KCERTS_IMAGE_NAME }}:${{ needs.resolve-commit.outputs.image_tag }}-amd64
+          IMAGE_REF: ${{ env.REGISTRY }}/${{ needs.resolve-commit.outputs.kcerts_image_name }}:${{ needs.resolve-commit.outputs.image_tag }}-amd64
         run: |
           for attempt in 1 2 3; do
             if docker push "${IMAGE_REF}"; then
@@ -311,15 +364,19 @@ jobs:
           platforms: linux/amd64
           load: true
           push: false
-          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ needs.resolve-commit.outputs.image_tag }}-amd64
+          tags: ${{ env.REGISTRY }}/${{ needs.resolve-commit.outputs.image_name }}:${{ needs.resolve-commit.outputs.image_tag }}-amd64
+          # KCERTS_BOOKS as in the kcerts build above, so that the kcerts
+          # stage comes from the Docker cache.
           build-args: |
             ACL2_COMMIT=${{ needs.resolve-commit.outputs.acl2_commit }}
             ACL2_BUILD_TYPE=${{ needs.resolve-commit.outputs.build_type }}
             CERT_JOBS=${{ inputs.cert_jobs }}
+            KCERTS_BOOKS=${{ needs.resolve-commit.outputs.kcerts_books }}
+            REGRESSION_BOOKS=${{ needs.resolve-commit.outputs.regression_books }}
           labels: |
             org.opencontainers.image.revision=${{ needs.resolve-commit.outputs.acl2_commit }}
             org.opencontainers.image.source=https://github.com/acl2/acl2
-            org.opencontainers.image.description=ACL2 ${{ needs.resolve-commit.outputs.image_tag }} on SBCL, all regression books certified, with STP and Z3
+            org.opencontainers.image.description=${{ needs.resolve-commit.outputs.quick_test == 'true' && format('QUICK TEST BUILD, only {0} and {1} certified, no corpus. ', needs.resolve-commit.outputs.kcerts_books, needs.resolve-commit.outputs.regression_books) || '' }}ACL2 ${{ needs.resolve-commit.outputs.image_tag }} on SBCL, all regression books certified, with STP and Z3
 
       # Pushed separately for the same reason as the kcerts image.  The
       # pushed digest, for the build information, is read back from the
@@ -328,7 +385,7 @@ jobs:
         id: push
         if: ${{ inputs.push_to_registry }}
         env:
-          IMAGE_REF: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ needs.resolve-commit.outputs.image_tag }}-amd64
+          IMAGE_REF: ${{ env.REGISTRY }}/${{ needs.resolve-commit.outputs.image_name }}:${{ needs.resolve-commit.outputs.image_tag }}-amd64
         run: |
           for attempt in 1 2 3; do
             if docker push "${IMAGE_REF}"; then
@@ -358,7 +415,7 @@ jobs:
           ARCH: amd64
           IMAGE_ID: ${{ steps.build.outputs.imageid }}
           DIGEST: ${{ steps.push.outputs.digest }}
-          IMAGE_REF: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ needs.resolve-commit.outputs.image_tag }}-amd64
+          IMAGE_REF: ${{ env.REGISTRY }}/${{ needs.resolve-commit.outputs.image_name }}:${{ needs.resolve-commit.outputs.image_tag }}-amd64
         run: |
           set -eu
           dir="${RUNNER_TEMP}/build-info"
@@ -371,6 +428,7 @@ jobs:
             echo "Image ID:       ${IMAGE_ID}"
             echo "Pushed digest:  ${DIGEST:-(not pushed)}"
             echo "Platform:       linux/${ARCH}"
+            echo "Quick test:     ${{ needs.resolve-commit.outputs.quick_test }}"
             echo "ACL2:           ${{ needs.resolve-commit.outputs.acl2_commit }} (${{ needs.resolve-commit.outputs.build_type }})"
             echo "acl2-docker:    ${{ needs.resolve-commit.outputs.docker_commit }} (${{ env.PUBLIC_REPO }}, ref ${{ needs.resolve-commit.outputs.docker_ref }})"
             echo "Cert jobs:      ${{ inputs.cert_jobs || 'all cores' }}"
@@ -399,7 +457,8 @@ jobs:
               echo "  Z3:           $(z3 --version)"'
           } > "${dir}/build-info.txt"
           cat "${dir}/build-info.txt"
-          echo "artifact=${IMAGE_NAME##*/}-build-info-${{ needs.resolve-commit.outputs.image_tag }}-${ARCH}" >> "$GITHUB_OUTPUT"
+          image_name="${{ needs.resolve-commit.outputs.image_name }}"
+          echo "artifact=${image_name##*/}-build-info-${{ needs.resolve-commit.outputs.image_tag }}-${ARCH}" >> "$GITHUB_OUTPUT"
 
       - name: Upload build information
         if: ${{ steps.info.outcome == 'success' }}
@@ -511,22 +570,23 @@ jobs:
           platforms: linux/arm64
           load: true
           push: false
-          tags: ${{ env.REGISTRY }}/${{ env.KCERTS_IMAGE_NAME }}:${{ needs.resolve-commit.outputs.image_tag }}-arm64
+          tags: ${{ env.REGISTRY }}/${{ needs.resolve-commit.outputs.kcerts_image_name }}:${{ needs.resolve-commit.outputs.image_tag }}-arm64
           build-args: |
             ACL2_COMMIT=${{ needs.resolve-commit.outputs.acl2_commit }}
             ACL2_BUILD_TYPE=${{ needs.resolve-commit.outputs.build_type }}
             CERT_JOBS=${{ inputs.cert_jobs }}
+            KCERTS_BOOKS=${{ needs.resolve-commit.outputs.kcerts_books }}
           labels: |
             org.opencontainers.image.revision=${{ needs.resolve-commit.outputs.acl2_commit }}
             org.opencontainers.image.source=https://github.com/acl2/acl2
-            org.opencontainers.image.description=ACL2 ${{ needs.resolve-commit.outputs.image_tag }} on SBCL, kestrel/top books certified, with STP and Z3
+            org.opencontainers.image.description=${{ needs.resolve-commit.outputs.quick_test == 'true' && format('QUICK TEST BUILD, only {0} certified. ', needs.resolve-commit.outputs.kcerts_books) || '' }}ACL2 ${{ needs.resolve-commit.outputs.image_tag }} on SBCL, kestrel/top books certified, with STP and Z3
 
       # Pushed separately from the build so that a failed push can be retried
       # (see the amd64 job).  The push uses the job-local Docker config.
       - name: Push kcerts arm64 image
         if: ${{ inputs.push_to_registry }}
         env:
-          IMAGE_REF: ${{ env.REGISTRY }}/${{ env.KCERTS_IMAGE_NAME }}:${{ needs.resolve-commit.outputs.image_tag }}-arm64
+          IMAGE_REF: ${{ env.REGISTRY }}/${{ needs.resolve-commit.outputs.kcerts_image_name }}:${{ needs.resolve-commit.outputs.image_tag }}-arm64
         run: |
           for attempt in 1 2 3; do
             if docker push "${IMAGE_REF}"; then
@@ -551,21 +611,25 @@ jobs:
           platforms: linux/arm64
           load: true
           push: false
-          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ needs.resolve-commit.outputs.image_tag }}-arm64
+          tags: ${{ env.REGISTRY }}/${{ needs.resolve-commit.outputs.image_name }}:${{ needs.resolve-commit.outputs.image_tag }}-arm64
+          # KCERTS_BOOKS as in the kcerts build above, so that the kcerts
+          # stage comes from the Docker cache.
           build-args: |
             ACL2_COMMIT=${{ needs.resolve-commit.outputs.acl2_commit }}
             ACL2_BUILD_TYPE=${{ needs.resolve-commit.outputs.build_type }}
             CERT_JOBS=${{ inputs.cert_jobs }}
+            KCERTS_BOOKS=${{ needs.resolve-commit.outputs.kcerts_books }}
+            REGRESSION_BOOKS=${{ needs.resolve-commit.outputs.regression_books }}
           labels: |
             org.opencontainers.image.revision=${{ needs.resolve-commit.outputs.acl2_commit }}
             org.opencontainers.image.source=https://github.com/acl2/acl2
-            org.opencontainers.image.description=ACL2 ${{ needs.resolve-commit.outputs.image_tag }} on SBCL, all regression books certified, with STP and Z3
+            org.opencontainers.image.description=${{ needs.resolve-commit.outputs.quick_test == 'true' && format('QUICK TEST BUILD, only {0} and {1} certified, no corpus. ', needs.resolve-commit.outputs.kcerts_books, needs.resolve-commit.outputs.regression_books) || '' }}ACL2 ${{ needs.resolve-commit.outputs.image_tag }} on SBCL, all regression books certified, with STP and Z3
 
       - name: Push allcerts arm64 image
         id: push
         if: ${{ inputs.push_to_registry }}
         env:
-          IMAGE_REF: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ needs.resolve-commit.outputs.image_tag }}-arm64
+          IMAGE_REF: ${{ env.REGISTRY }}/${{ needs.resolve-commit.outputs.image_name }}:${{ needs.resolve-commit.outputs.image_tag }}-arm64
         run: |
           for attempt in 1 2 3; do
             if docker push "${IMAGE_REF}"; then
@@ -588,7 +652,7 @@ jobs:
           ARCH: arm64
           IMAGE_ID: ${{ steps.build.outputs.imageid }}
           DIGEST: ${{ steps.push.outputs.digest }}
-          IMAGE_REF: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ needs.resolve-commit.outputs.image_tag }}-arm64
+          IMAGE_REF: ${{ env.REGISTRY }}/${{ needs.resolve-commit.outputs.image_name }}:${{ needs.resolve-commit.outputs.image_tag }}-arm64
         run: |
           set -eu
           dir="${RUNNER_TEMP}/build-info"
@@ -601,6 +665,7 @@ jobs:
             echo "Image ID:       ${IMAGE_ID}"
             echo "Pushed digest:  ${DIGEST:-(not pushed)}"
             echo "Platform:       linux/${ARCH}"
+            echo "Quick test:     ${{ needs.resolve-commit.outputs.quick_test }}"
             echo "ACL2:           ${{ needs.resolve-commit.outputs.acl2_commit }} (${{ needs.resolve-commit.outputs.build_type }})"
             echo "acl2-docker:    ${{ needs.resolve-commit.outputs.docker_commit }} (${{ env.PUBLIC_REPO }}, ref ${{ needs.resolve-commit.outputs.docker_ref }})"
             echo "Cert jobs:      ${{ inputs.cert_jobs || 'all cores' }}"
@@ -629,7 +694,8 @@ jobs:
               echo "  Z3:           $(z3 --version)"'
           } > "${dir}/build-info.txt"
           cat "${dir}/build-info.txt"
-          echo "artifact=${IMAGE_NAME##*/}-build-info-${{ needs.resolve-commit.outputs.image_tag }}-${ARCH}" >> "$GITHUB_OUTPUT"
+          image_name="${{ needs.resolve-commit.outputs.image_name }}"
+          echo "artifact=${image_name##*/}-build-info-${{ needs.resolve-commit.outputs.image_tag }}-${ARCH}" >> "$GITHUB_OUTPUT"
 
       - name: Upload build information
         if: ${{ steps.info.outcome == 'success' }}
@@ -678,7 +744,7 @@ jobs:
       - name: Create and push multi-platform manifest
         id: manifest
         run: |
-          IMAGE="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}"
+          IMAGE="${{ env.REGISTRY }}/${{ needs.resolve-commit.outputs.image_name }}"
           BASE_TAG="${{ needs.resolve-commit.outputs.image_tag }}"
           TAGS=("${IMAGE}:${BASE_TAG}")
 
@@ -718,11 +784,12 @@ jobs:
   # harnesses (vendor the tarball) -- still get the corpus.  It runs once the
   # multi-platform image is published, and pulls it on a GitHub-hosted
   # runner (which has gh and enough disk for the pull), so it gets the amd64
-  # image; the corpus is the same on both platforms.
+  # image; the corpus is the same on both platforms.  A quick test image has
+  # no corpus, so this job does not run for one.
   publish-corpus:
     needs: [resolve-commit, create-manifest]
     runs-on: ubuntu-latest
-    if: ${{ inputs.push_to_registry }}
+    if: ${{ inputs.push_to_registry && needs.resolve-commit.outputs.quick_test != 'true' }}
     env:
       # Fine-grained PAT with Contents: read/write on the public repo only;
       # GITHUB_TOKEN cannot create releases in another repository.
@@ -730,7 +797,7 @@ jobs:
     steps:
       - name: Extract corpus from image and upload release asset
         run: |
-          IMAGE="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ needs.resolve-commit.outputs.image_tag }}"
+          IMAGE="${{ env.REGISTRY }}/${{ needs.resolve-commit.outputs.image_name }}:${{ needs.resolve-commit.outputs.image_tag }}"
           ASSET="xdoc-corpus-${{ needs.resolve-commit.outputs.image_tag }}.tar.zst"
 
           docker pull "$IMAGE"
@@ -764,10 +831,19 @@ jobs:
     steps:
       - name: Print summary
         run: |
-          echo "## Build Summary (allcerts, Multi-Platform)" >> $GITHUB_STEP_SUMMARY
+          quick="${{ needs.resolve-commit.outputs.quick_test }}"
+          image_name="${{ needs.resolve-commit.outputs.image_name }}"
+          if [ "${quick}" = "true" ]; then
+            echo "## QUICK TEST Build Summary (${image_name#*/}, Multi-Platform)" >> $GITHUB_STEP_SUMMARY
+          else
+            echo "## Build Summary (allcerts, Multi-Platform)" >> $GITHUB_STEP_SUMMARY
+          fi
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "| Item | Value |" >> $GITHUB_STEP_SUMMARY
           echo "|------|-------|" >> $GITHUB_STEP_SUMMARY
+          if [ "${quick}" = "true" ]; then
+            echo "| Quick Test | only \`${{ needs.resolve-commit.outputs.kcerts_books }}\` (kcerts stage) and \`${{ needs.resolve-commit.outputs.regression_books }}\` certified; no corpus |" >> $GITHUB_STEP_SUMMARY
+          fi
           echo "| ACL2 Commit | \`${{ needs.resolve-commit.outputs.acl2_commit }}\` |" >> $GITHUB_STEP_SUMMARY
           echo "| Build Type | \`${{ needs.resolve-commit.outputs.build_type }}\` |" >> $GITHUB_STEP_SUMMARY
           echo "| Image Tag | \`${{ needs.resolve-commit.outputs.image_tag }}\` |" >> $GITHUB_STEP_SUMMARY
@@ -785,7 +861,7 @@ jobs:
             echo "| Cert Jobs | all cores of each runner |" >> $GITHUB_STEP_SUMMARY
           fi
           echo "| Push to Registry | ${{ inputs.push_to_registry }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| Build Information | artifacts \`acl2-allcerts-build-info-${{ needs.resolve-commit.outputs.image_tag }}-{amd64,arm64}\` of this run (for each build that succeeded) |" >> $GITHUB_STEP_SUMMARY
+          echo "| Build Information | artifacts \`${image_name#*/}-build-info-${{ needs.resolve-commit.outputs.image_tag }}-{amd64,arm64}\` of this run (for each build that succeeded) |" >> $GITHUB_STEP_SUMMARY
 
           if [ "${{ needs.build-allcerts-amd64.result }}" != "success" ] || \
              [ "${{ needs.build-allcerts-arm64.result }}" != "success" ]; then
@@ -803,15 +879,28 @@ jobs:
             echo "" >> $GITHUB_STEP_SUMMARY
             echo "\`\`\`bash" >> $GITHUB_STEP_SUMMARY
             echo "# Multi-platform image (Docker picks the architecture)" >> $GITHUB_STEP_SUMMARY
-            echo "docker pull ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ needs.resolve-commit.outputs.image_tag }}" >> $GITHUB_STEP_SUMMARY
+            echo "docker pull ${{ env.REGISTRY }}/${{ needs.resolve-commit.outputs.image_name }}:${{ needs.resolve-commit.outputs.image_tag }}" >> $GITHUB_STEP_SUMMARY
             echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
             echo "" >> $GITHUB_STEP_SUMMARY
-            echo "linux/amd64 and linux/arm64.  Contains all regression books with" >> $GITHUB_STEP_SUMMARY
-            echo "their certifications, plus the STP and Z3 solvers.  See INSTALL.md." >> $GITHUB_STEP_SUMMARY
-            echo "" >> $GITHUB_STEP_SUMMARY
-            echo "Also pushed along the way, the two halves of the kcerts image:" >> $GITHUB_STEP_SUMMARY
-            echo "\`${{ env.REGISTRY }}/${{ env.KCERTS_IMAGE_NAME }}:${{ needs.resolve-commit.outputs.image_tag }}-amd64\` and \`-arm64\`" >> $GITHUB_STEP_SUMMARY
-            echo "(run the kcerts workflow to add the multi-platform kcerts tags)." >> $GITHUB_STEP_SUMMARY
+            if [ "${quick}" = "true" ]; then
+              echo "linux/amd64 and linux/arm64.  QUICK TEST image: only" >> $GITHUB_STEP_SUMMARY
+              echo "\`${{ needs.resolve-commit.outputs.kcerts_books }}\` and \`${{ needs.resolve-commit.outputs.regression_books }}\`" >> $GITHUB_STEP_SUMMARY
+              echo "(and the books they include) are certified, with STP and Z3; no corpus." >> $GITHUB_STEP_SUMMARY
+              echo "" >> $GITHUB_STEP_SUMMARY
+              echo "Also pushed along the way, the two halves of its kcerts stage:" >> $GITHUB_STEP_SUMMARY
+              echo "\`${{ env.REGISTRY }}/${{ needs.resolve-commit.outputs.kcerts_image_name }}:${{ needs.resolve-commit.outputs.image_tag }}-amd64\` and \`-arm64\`." >> $GITHUB_STEP_SUMMARY
+              echo "" >> $GITHUB_STEP_SUMMARY
+              echo "The test packages are private: \`docker login ghcr.io\` before pulling." >> $GITHUB_STEP_SUMMARY
+              echo "Delete their versions when the test is done." >> $GITHUB_STEP_SUMMARY
+            else
+              echo "linux/amd64 and linux/arm64.  Contains all regression books with" >> $GITHUB_STEP_SUMMARY
+              echo "their certifications, the files Emacs's acl2-doc reads for the full" >> $GITHUB_STEP_SUMMARY
+              echo "manual, the agent corpus, and the STP and Z3 solvers.  See INSTALL.md." >> $GITHUB_STEP_SUMMARY
+              echo "" >> $GITHUB_STEP_SUMMARY
+              echo "Also pushed along the way, the two halves of the kcerts image:" >> $GITHUB_STEP_SUMMARY
+              echo "\`${{ env.REGISTRY }}/${{ needs.resolve-commit.outputs.kcerts_image_name }}:${{ needs.resolve-commit.outputs.image_tag }}-amd64\` and \`-arm64\`" >> $GITHUB_STEP_SUMMARY
+              echo "(run the kcerts workflow to add the multi-platform kcerts tags)." >> $GITHUB_STEP_SUMMARY
+            fi
           fi
 
           echo "" >> $GITHUB_STEP_SUMMARY

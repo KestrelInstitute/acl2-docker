@@ -16,8 +16,8 @@ download, and how fresh their ACL2 is:
 | `ghcr.io/kestrelinstitute/acl2` | none (all books present as source) | amd64, arm64 | 1 GB | master at build time; rebuilt occasionally | the smallest download; certifying your own choice of books |
 | `ghcr.io/kestrelinstitute/acl2-kcerts` | `kestrel/top` and everything it depends on, plus the STP and Z3 solvers | amd64, arm64 | 3 GB | master at build time; rebuilt occasionally | Apple Silicon (native arm64); the Kestrel libraries and Axe, ready to include |
 | `ghcr.io/kestrelinstitute/acl2-kcerts-nightly` | same as `acl2-kcerts` | amd64 | 3 GB | master as of its last nightly build (**nightly builds paused at present**) | the freshest ACL2 with the Kestrel libraries, on amd64 |
-| `ghcr.io/kestrelinstitute/acl2-allcerts` | the full `make regression` suite, plus STP and Z3, plus the xdoc agent corpus | amd64, arm64 | 6 GB | master at build time; rebuilt occasionally | everything pre-certified; documentation lookup for agents |
-| `ghcr.io/kestrelinstitute/kestrel-allcerts-java` | everything in `acl2-allcerts`, plus the slow books that `make regression` skips, the Axe JVM examples, the full manual for Emacs's `acl2-doc`, a JDK, and the Java class library the Axe JVM tools read | amd64, arm64 | 6 GB | **`testing-kestrel`** branch (Kestrel's development branch, synced with master roughly daily); rebuilt nightly when the branch has changed | everything pre-certified, and the Axe JVM tools (Formal Unit Tester, JVM lifter) ready to use |
+| `ghcr.io/kestrelinstitute/acl2-allcerts` | the full `make regression` suite, plus STP and Z3, plus the xdoc agent corpus and the full manual for Emacs's `acl2-doc` | amd64, arm64 | 6 GB | master at build time; rebuilt occasionally | everything pre-certified; documentation lookup for agents |
+| `ghcr.io/kestrelinstitute/kestrel-allcerts-java` | everything in `acl2-allcerts`, plus the slow books that `make regression` skips, the Axe JVM examples, a JDK, and the Java class library the Axe JVM tools read | amd64, arm64 | 6 GB | **`testing-kestrel`** branch (Kestrel's development branch, synced with master roughly daily); rebuilt nightly when the branch has changed | everything pre-certified, and the Axe JVM tools (Formal Unit Tester, JVM lifter) ready to use |
 
 Download sizes are compressed; the images take roughly three times that
 on disk (tens of GB for the allcerts images).  Current sizes are shown on
@@ -177,6 +177,11 @@ Notes:
   [xdoc-corpus release](https://github.com/KestrelInstitute/acl2-docker/releases/tag/xdoc-corpus)
   for use outside this image (kcerts sessions, air-gapped environments).
   See `tools/DESIGN.md` for how it is built.
+- **Emacs `acl2-doc` manual** (allcerts and kestrel-allcerts-java): the
+  files Emacs's `acl2-doc` mode reads for the full manual, the books'
+  topics included (`books/system/doc/rendered-doc-combined.lsp` and
+  `acl2-doc-search`, about 440 MB), where `acl2-doc` looks for them in an
+  ACL2 directory.  Emacs itself is not installed in the images.
 - **Updating ACL2 inside these images** (a shallow fetch + `make update`;
   see "Updating ACL2") is possible
   but rarely useful: previously certified books become stale with respect to
@@ -185,7 +190,7 @@ Notes:
 ## The Java Image (`kestrel-allcerts-java`)
 
 `kestrel-allcerts-java` is an allcerts image with the extras that the Axe
-JVM tools need.  It differs from `acl2-allcerts` in four ways:
+JVM tools need.  It differs from `acl2-allcerts` in three ways:
 
 - **ACL2 branch**: built from `testing-kestrel`, Kestrel's development
   branch, which is synced with master roughly daily.  Inside the image the
@@ -211,11 +216,6 @@ JVM tools need.  It differs from `acl2-allcerts` in four ways:
   certifies the examples under `kestrel/axe/jvm/examples`
   (`formal-unit-tests/` and `crypto/`), which make leaves out because they
   need the class library.
-- **Emacs `acl2-doc` manual**: `make regression-everything` also writes
-  the files Emacs's `acl2-doc` mode reads for the full manual, the books'
-  topics included (`books/system/doc/rendered-doc-combined.lsp` and
-  `acl2-doc-search`, about 440 MB); `acl2-allcerts` has only
-  `rendered-doc.lsp`, the ACL2 system documentation.
 
 **Running the Formal Unit Tester.**  Everything it needs is in place
 (`ACL2`, `JAVA_BOOTSTRAP_CLASSES_ROOT`, STP on the `PATH`, the tester book

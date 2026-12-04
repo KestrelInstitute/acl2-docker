@@ -15,7 +15,8 @@
 #                kcerts workflow in KestrelInstitute/acl2-docker-ci
 #
 #   allcerts   - Large image: everything in 'kcerts', plus the rest of the
-#                books of the standard "make regression" suite certified.
+#                books of the standard "make regression" suite certified,
+#                and the files Emacs's acl2-doc reads for the full manual.
 #                Built for linux/amd64 and linux/arm64 by the
 #                allcerts workflow in KestrelInstitute/acl2-docker-ci
 #
@@ -57,6 +58,17 @@ ARG SBCL_SHA256=5f2cd5bb7d3e6d9149a59c05acd8429b3be1849211769e5a37451d001e196d7f
 #                       both the z3 executable and the Python bindings that
 #                       Smtlink uses
 #   CERT_JOBS         - parallel book certification jobs (default: nproc)
+#   KCERTS_BOOKS, REGRESSION_BOOKS
+#                     - for a QUICK TEST build only: books to certify in
+#                       place of kestrel/top (kcerts stage) and in place of
+#                       the full regression (allcerts stage), e.g.
+#                       "kestrel/axe/stp-clause-processor" and
+#                       "kestrel/axe/defthm-stp-tests".  The agent corpus
+#                       and the acl2-doc files are then left out, since
+#                       they are made from the manual, which only the full
+#                       regression builds.  Default blank: kestrel/top and
+#                       the full regression.  Never publish such an image
+#                       as acl2-kcerts or acl2-allcerts.
 
 # =============================================================================
 # Stage 1: Build SBCL from source
@@ -585,27 +597,38 @@ RUN chmod +x /usr/local/bin/certify-books-and-clean
 # Certifies kestrel/top and every book it depends on, using cert.pl.
 # --keep-going: one broken book doesn't hide the others; cert.pl still exits
 # nonzero at the end if anything failed, which fails this build (strict mode:
-# no image is produced).
+# no image is produced).  (A quick test build certifies KCERTS_BOOKS instead
+# of kestrel/top; see the header.)
 FROM cert-base AS kcerts
 
 LABEL org.opencontainers.image.title="ACL2 (kestrel books certified)"
 LABEL org.opencontainers.image.description="ACL2 theorem prover built on SBCL, with the books reachable from kestrel/top certified and the STP and Z3 solvers included"
 
 ARG CERT_JOBS=
+ARG KCERTS_BOOKS=
 
 RUN J="${CERT_JOBS:-$(nproc)}" && \
-    echo "Certifying kestrel/top and its dependencies with -j${J}..." && \
+    if [ -z "${KCERTS_BOOKS}" ]; then \
+      echo "Certifying kestrel/top and its dependencies with -j${J}..."; \
+    else \
+      echo "QUICK TEST BUILD: certifying only ${KCERTS_BOOKS} with -j${J}..."; \
+    fi && \
     certify-books-and-clean cert.pl -j "${J}" --keep-going \
-      --smakefile -o build/Makefile-kcerts kestrel/top
+      --smakefile -o build/Makefile-kcerts ${KCERTS_BOOKS:-kestrel/top}
 
 # =============================================================================
 # Stage 8: Allcerts image (build target: allcerts)
 # =============================================================================
 # Certifies all books in the standard "make regression" suite: all books
 # except a small SLOW_BOOKS list (see books/GNUmakefile).  The regression
-# runs with -k (keep going), so every book that can certify does; make exits
-# nonzero at the end if anything failed, which fails this build (strict mode:
-# no image is produced).
+# runs with -k (keep going), so one broken book doesn't hide the others;
+# make exits nonzero at the end if anything failed, which fails this build
+# (strict mode: no image is produced).
+#
+# ACL2_DOC_GENERATE_SUPPORTING_FILES=t makes doc/top, which builds the
+# manual, also write the files Emacs's acl2-doc reads for the full manual
+# (books/system/doc/rendered-doc-combined.lsp and acl2-doc-search, about
+# 440 MB), as "make regression-everything" does.
 #
 # This stage builds on 'kcerts', so the kestrel books are already certified
 # (make's up-to-dateness checks skip them; their .cert and .port files are
@@ -618,37 +641,58 @@ FROM kcerts AS allcerts
 LABEL org.opencontainers.image.title="ACL2 (all regression books certified)"
 LABEL org.opencontainers.image.description="ACL2 theorem prover built on SBCL, with all regression books certified and the STP and Z3 solvers included"
 
-# Build order only, to limit memory use: doc/top, which builds the manual
-# and needs about 15 GB at its peak, waits until every other book of the
-# regression is certified, so that it runs alone at the end.  The kcerts
-# stage has already certified most of the books doc/top includes, so
-# without this rule doc/top starts while much of the regression is still
-# running, and on a machine with 24 GB of memory the out-of-memory killer
-# stopped it.  The rule uses books/GNUmakefile's own definition of the
-# regression, so make reads this file after GNUmakefile (a second -f), for
-# the regression below only.  The prerequisites are order-only ('|'): no
-# certificate depends on another because of this rule.  (No book depends on
-# doc/top, so it can wait for all of them.)
+# Build order only, to limit memory use.  make reads this file after
+# books/GNUmakefile (a second -f), for the regression below only.  The
+# prerequisites are order-only ('|'): no certificate depends on another
+# because of these rules.
+# - doc/top, which builds the manual and needs about 15 GB at its peak,
+#   waits until every other book of the regression is certified, so that
+#   it runs alone at the end.  The kcerts stage has already certified most
+#   of the books doc/top includes, so without this rule doc/top starts
+#   while much of the regression is still running, and on a machine with
+#   24 GB of memory the out-of-memory killer stopped it.  The rule uses
+#   books/GNUmakefile's own definition of the regression, which is why
+#   make reads this file after GNUmakefile.  (No book depends on doc/top,
+#   so it can wait for all of them.)
+# - The two largest kestrel/axe/x86 books (about 7.5 and 6 GB) become
+#   ready at almost the same time, along with the ndsu run-tests books of
+#   the same library; this makes one wait for the other, so that they do
+#   not run together (as in Dockerfile.allcerts-with-java).
 COPY <<'EOF' /usr/local/share/acl2-allcerts-order.mk
 # Read by make after books/GNUmakefile; see the Dockerfile's allcerts stage.
 doc/top.cert: | $(filter-out doc/top.cert,$(filter-out $(SLOW_BOOKS),$(OK_CERTS)))
+kestrel/axe/x86/unroller-code-only.cert: | kestrel/axe/x86/tester-code-only.cert
 EOF
 
 ARG CERT_JOBS=
+ARG REGRESSION_BOOKS=
 
+# The regression; or, in a quick test build (see the header), the same make
+# command with the .cert files of REGRESSION_BOOKS as its goals.
 RUN J="${CERT_JOBS:-$(nproc)}" && \
-    echo "Certifying the full regression suite with -j${J}..." && \
-    certify-books-and-clean make -j"${J}" \
+    if [ -z "${REGRESSION_BOOKS}" ]; then \
+      echo "Certifying the full regression suite with -j${J}..." && \
+      goals=regression; \
+    else \
+      echo "QUICK TEST BUILD: certifying only ${REGRESSION_BOOKS} with -j${J}..." && \
+      goals="$(for b in ${REGRESSION_BOOKS}; do b="${b%.cert}"; echo "${b%.lisp}.cert"; done)"; \
+    fi && \
+    certify-books-and-clean make -k -j"${J}" \
       -f GNUmakefile -f /usr/local/share/acl2-allcerts-order.mk \
-      regression ACL2="${ACL2}"
+      ${goals} ACL2="${ACL2}" ACL2_DOC_GENERATE_SUPPORTING_FILES=t
 
 # ---- Agent documentation corpus ----
 # Convert the built manual (a byproduct of certifying doc/top above) into
 # the agent-friendly corpus: one markdown-flavored text file per xdoc
 # topic, plus a grep-able index.  See tools/DESIGN.md and tools/PLAN.md.
 # This is a separate (cacheable) RUN: it only adds files, so same-layer
-# placement with the regression is not needed.  ~90 s, ~0.4 GB.
+# placement with the regression is not needed.  ~90 s, ~0.4 GB.  Not in a
+# quick test build, which has no manual to make it from.
 # (.dockerignore admits exactly this one file into the build context.)
 COPY tools/xdoc_extract.py /usr/local/bin/xdoc_extract.py
-RUN python3 /usr/local/bin/xdoc_extract.py books/doc/manual books/doc/agent-corpus && \
-    ls -la books/doc/agent-corpus && du -sh books/doc/agent-corpus
+RUN if [ -z "${REGRESSION_BOOKS}" ]; then \
+      python3 /usr/local/bin/xdoc_extract.py books/doc/manual books/doc/agent-corpus && \
+      ls -la books/doc/agent-corpus && du -sh books/doc/agent-corpus; \
+    else \
+      echo "QUICK TEST BUILD: no agent corpus."; \
+    fi
