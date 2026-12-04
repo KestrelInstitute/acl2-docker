@@ -16,8 +16,8 @@ download, and how fresh their ACL2 is:
 | `ghcr.io/kestrelinstitute/acl2` | none (all books present as source) | amd64, arm64 | 1 GB | master at build time; rebuilt occasionally | the smallest download; certifying your own choice of books |
 | `ghcr.io/kestrelinstitute/acl2-kcerts` | `kestrel/top` and everything it depends on, plus the STP and Z3 solvers | amd64, arm64 | 3 GB | master at build time; rebuilt occasionally | Apple Silicon (native arm64); the Kestrel libraries and Axe, ready to include |
 | `ghcr.io/kestrelinstitute/acl2-kcerts-nightly` | same as `acl2-kcerts` | amd64 | 3 GB | master as of its last nightly build (**nightly builds paused at present**) | the freshest ACL2 with the Kestrel libraries, on amd64 |
-| `ghcr.io/kestrelinstitute/acl2-allcerts` | the full `make regression` suite, plus STP and Z3, plus the xdoc agent corpus and the full manual for Emacs's `acl2-doc` | amd64, arm64 | 6 GB | master at build time; rebuilt occasionally | everything pre-certified; documentation lookup for agents |
-| `ghcr.io/kestrelinstitute/kestrel-allcerts-java` | everything in `acl2-allcerts`, plus the slow books that `make regression` skips, the Axe JVM examples, a JDK, and the Java class library the Axe JVM tools read | amd64, arm64 | 6 GB | **`testing-kestrel`** branch (Kestrel's development branch, synced with master roughly daily); rebuilt nightly when the branch has changed | everything pre-certified, and the Axe JVM tools (Formal Unit Tester, JVM lifter) ready to use |
+| `ghcr.io/kestrelinstitute/acl2-allcerts` | the full `make regression` suite, plus STP and Z3, plus the xdoc agent corpus, the full manual for Emacs's `acl2-doc`, and the acl2-mcp server | amd64, arm64 | 6 GB | master at build time; rebuilt occasionally | everything pre-certified; agents (the acl2-mcp server, documentation lookup) |
+| `ghcr.io/kestrelinstitute/kestrel-allcerts-java` | everything in `acl2-allcerts` except the acl2-mcp server, plus the slow books that `make regression` skips, the Axe JVM examples, a JDK, and the Java class library the Axe JVM tools read | amd64, arm64 | 6 GB | **`testing-kestrel`** branch (Kestrel's development branch, synced with master roughly daily); rebuilt nightly when the branch has changed | everything pre-certified, and the Axe JVM tools (Formal Unit Tester, JVM lifter) ready to use |
 
 Download sizes are compressed; the images take roughly three times that
 on disk (tens of GB for the allcerts images).  Current sizes are shown on
@@ -182,6 +182,16 @@ Notes:
   topics included (`books/system/doc/rendered-doc-combined.lsp` and
   `acl2-doc-search`, about 440 MB), where `acl2-doc` looks for them in an
   ACL2 directory.  Emacs itself is not installed in the images.
+- **acl2-mcp server** (allcerts only): the
+  [acl2-mcp](https://github.com/bendyarm/acl2-mcp) server is in
+  `/opt/acl2-mcp` (its sources, with the skills for agents in
+  `for-agents/.claude/skills`), its Python virtual environment in
+  `/opt/acl2-mcp/venv`, and `acl2-mcp` is on the `PATH`.  See "Running the
+  acl2-mcp server from acl2-allcerts" below.  The image also sets
+  `ACL2_CUSTOMIZATION=NONE` and `LANG=C.UTF-8`, so that ACL2 starts the
+  same way every time: an `acl2-customization.lsp` file in your working
+  directory is not loaded unless you pass `-e ACL2_CUSTOMIZATION=` (empty,
+  for ACL2's usual search) or `-e ACL2_CUSTOMIZATION=FILE` to `docker run`.
 - **Updating ACL2 inside these images** (a shallow fetch + `make update`;
   see "Updating ACL2") is possible
   but rarely useful: previously certified books become stale with respect to
@@ -190,7 +200,7 @@ Notes:
 ## The Java Image (`kestrel-allcerts-java`)
 
 `kestrel-allcerts-java` is an allcerts image with the extras that the Axe
-JVM tools need.  It differs from `acl2-allcerts` in three ways:
+JVM tools need.  It differs from `acl2-allcerts` in four ways:
 
 - **ACL2 branch**: built from `testing-kestrel`, Kestrel's development
   branch, which is synced with master roughly daily.  Inside the image the
@@ -216,6 +226,10 @@ JVM tools need.  It differs from `acl2-allcerts` in three ways:
   certifies the examples under `kestrel/axe/jvm/examples`
   (`formal-unit-tests/` and `crypto/`), which make leaves out because they
   need the class library.
+- **No acl2-mcp server**: the server, and the `ACL2_CUSTOMIZATION` and
+  `LANG` defaults that come with it, are only in `acl2-allcerts`.  To use
+  acl2-mcp with this image, install it in a container as in "Driving ACL2
+  through the acl2-mcp server" below.
 
 **Running the Formal Unit Tester.**  Everything it needs is in place
 (`ACL2`, `JAVA_BOOTSTRAP_CLASSES_ROOT`, STP on the `PATH`, the tester book
@@ -254,6 +268,65 @@ classes with `read-class` and `read-jar`).  The `README.md` files in the
 this image has already done.
 
 ## Using the images from AI assistants
+
+### Running the acl2-mcp server from acl2-allcerts
+
+`acl2-allcerts` contains the [acl2-mcp](https://github.com/bendyarm/acl2-mcp)
+server, so an MCP client on your own machine, such as Claude Code, can drive
+ACL2 in the image without installing anything in it.  The client starts the
+server with `docker run -i` and speaks MCP over the container's stdin and
+stdout.  This command also confines the container to two folders:
+
+```bash
+WORK=$PWD                    # your books; certification writes here
+LOGS=$HOME/acl2-mcp-logs     # acl2-mcp's session logs
+mkdir -p "$LOGS"
+docker run -i --rm --init --pull never \
+  --network none --cap-drop ALL --security-opt no-new-privileges \
+  --read-only --tmpfs /tmp \
+  --user "$(id -u):$(id -g)" \
+  -v "$WORK:$WORK" -w "$WORK" \
+  -v "$LOGS:$LOGS" -e HOME="$LOGS" \
+  ghcr.io/kestrelinstitute/acl2-allcerts:latest acl2-mcp
+```
+
+- Both folders are mounted at their own paths, so a path that acl2-mcp
+  reports, such as a session log's, also works outside the container.
+- Certifying a book writes its `.cert`, `.fasl`, `.port` and `.cert.out`
+  files next to it, and `cert.pl` leaves a `Makefile-tmp` in the working
+  folder; all are owned by you.
+- acl2-mcp keeps its session logs in `$HOME/.acl2-mcp/sessions`, here
+  under `LOGS`.  There is no acl2-mcp configuration file there, so its
+  built-in defaults apply (in a container, the log viewer window never
+  opens).
+- Anything an agent runs in a session can run any program in the image,
+  through ACL2's `sys-call` after a trust tag or through raw Lisp, so the
+  container is the boundary: no network, nothing writable except the two
+  folders and `/tmp`, and a user other than root.  The server works under
+  all of these restrictions; `--init` is optional.
+- `--pull never` runs only an image you have pulled: `docker pull` it
+  first.
+
+To add the server to Claude Code, put `claude mcp add acl2 --` in front of
+the `docker run` command, with `WORK` and `LOGS` written out as absolute
+paths.
+
+The skills that tell agents how to use the server are in the image, in
+`/opt/acl2-mcp/for-agents/.claude/skills`, matching the server's version.
+To copy them into a project's `.claude/skills`:
+
+```bash
+id=$(docker create ghcr.io/kestrelinstitute/acl2-allcerts:latest)
+mkdir -p .claude && docker cp "$id":/opt/acl2-mcp/for-agents/.claude/skills .claude/
+docker rm "$id"
+```
+
+Each image's labels record what it was built from:
+`docker image inspect IMAGE --format '{{json .Config.Labels}}'` shows the
+ACL2 commit (`edu.kestrel.acl2.revision`), the acl2-mcp commit
+(`edu.kestrel.acl2-mcp.revision`), the Lisp (`edu.kestrel.acl2.lisp` and
+`edu.kestrel.acl2.lisp-version`), and the build date
+(`org.opencontainers.image.created`).
 
 ### From a Claude Cowork cloud session
 
@@ -673,7 +746,12 @@ the dependency-free client shipped in the acl2-mcp repository.
 Please also set up the acl2-mcp server in the `acl2` container, so ACL2
 interactions keep a persistent session, as follows.
 
-1. Clone acl2-mcp into the working directory, which the container sees
+1. If the image is acl2-allcerts, the server is already installed in
+   it: skip the installation below, write `acl2-mcp` wherever these steps
+   write `/root/.venvs/mcp/bin/acl2-mcp`, and copy the client from the
+   image instead of cloning (`mkdir -p acl2-mcp && docker cp
+   acl2:/opt/acl2-mcp/for-agents acl2-mcp/`).  Otherwise, clone acl2-mcp
+   into the working directory, which the container sees
    as /work, and install it in a virtual environment in the container.
    pip needs the network, so pass the current proxy setting again, and
    point pip at the proxy's CA bundle, mounted at /etc/ccr-ca.crt:

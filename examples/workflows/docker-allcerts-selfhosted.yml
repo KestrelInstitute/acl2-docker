@@ -34,6 +34,8 @@
 #   - certification artifacts not needed by include-book removed
 #   - the files Emacs's acl2-doc reads for the full manual
 #   - the xdoc agent corpus
+#   - the acl2-mcp server, at the commit the head of its main branch is at
+#     when the workflow starts (or the commit the acl2_mcp_ref input names)
 #
 # Both platforms are built on self-hosted runners, at the same time (a full
 # regression does not fit GitHub-hosted runners, and GitHub's arm64 runners
@@ -111,6 +113,10 @@ on:
         description: 'ACL2 ref/commit to build (usually left blank, meaning latest master)'
         required: false
         default: ''
+      acl2_mcp_ref:
+        description: 'acl2-mcp branch, tag or commit to install (usually left blank, meaning latest main)'
+        required: false
+        default: ''
       additional_tag:
         description: 'Extra tag (usually left blank)'
         required: false
@@ -135,6 +141,9 @@ env:
   REGISTRY: ghcr.io
   IMAGE_NAME: kestrelinstitute/acl2-allcerts
   KCERTS_IMAGE_NAME: kestrelinstitute/acl2-kcerts
+  # Where the allcerts image's acl2-mcp server comes from (passed to the
+  # Dockerfile, so the commit resolved below is the one installed).
+  ACL2_MCP_REPO: https://github.com/bendyarm/acl2-mcp
   # For quick_test (see the header): where the images go, and the books
   # certified in place of kestrel/top and of the regression.  Each of the
   # regression books uses one of the image's solver configurations (Axe's
@@ -174,6 +183,9 @@ jobs:
       kcerts_image_name: ${{ steps.resolve.outputs.kcerts_image_name }}
       kcerts_books: ${{ steps.resolve.outputs.kcerts_books }}
       regression_books: ${{ steps.resolve.outputs.regression_books }}
+      build_date: ${{ steps.resolve.outputs.build_date }}
+      acl2_mcp_ref: ${{ steps.resolve.outputs.acl2_mcp_ref }}
+      acl2_mcp_commit: ${{ steps.resolve.outputs.acl2_mcp_commit }}
     steps:
       - name: Resolve ACL2 and acl2-docker commits
         id: resolve
@@ -226,6 +238,8 @@ jobs:
           echo "build_type=${BUILD_TYPE}" >> $GITHUB_OUTPUT
           echo "image_tag=${IMAGE_TAG}" >> $GITHUB_OUTPUT
           echo "Resolved ${REF} to ${COMMIT} (tag: ${IMAGE_TAG})"
+          # One build date for both platforms (org.opencontainers.image.created)
+          echo "build_date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> $GITHUB_OUTPUT
 
           # The acl2-docker commit to build from, resolved once here so that
           # both build jobs check out the same commit (even if docker_ref
@@ -246,6 +260,34 @@ jobs:
           echo "docker_ref=${DOCKER_REF}" >> $GITHUB_OUTPUT
           echo "docker_commit=${DOCKER_COMMIT}" >> $GITHUB_OUTPUT
           echo "Building from ${PUBLIC_REPO} ${DOCKER_REF} = ${DOCKER_COMMIT}"
+
+          # The acl2-mcp commit to install, resolved once here, like the ACL2
+          # commit, so that both platforms install the same one and the image
+          # label records its hash.  Blank means the head of main.
+          MCP_REF="${{ inputs.acl2_mcp_ref }}"
+          [ -z "$MCP_REF" ] && MCP_REF="main"
+          MCP_COMMIT=""
+          if echo "$MCP_REF" | grep -qE '^[0-9a-f]{40}$'; then
+            MCP_COMMIT="$MCP_REF"
+          elif echo "$MCP_REF" | grep -qE '^[0-9a-f]{7,39}$'; then
+            MCP_COMMIT=$(curl -sL -H "Authorization: Bearer ${GH_TOKEN}" \
+                              -H "Accept: application/vnd.github+json" \
+                              "https://api.github.com/repos/${ACL2_MCP_REPO#https://github.com/}/commits/${MCP_REF}" \
+                         | jq -r '.sha // empty')
+          else
+            MCP_REFS=$(git ls-remote "$ACL2_MCP_REPO" "refs/heads/${MCP_REF}" "refs/tags/${MCP_REF}" "refs/tags/${MCP_REF}^{}")
+            for pattern in "refs/heads/${MCP_REF}" "refs/tags/${MCP_REF}^{}" "refs/tags/${MCP_REF}"; do
+              MCP_COMMIT=$(echo "$MCP_REFS" | awk -v p="$pattern" '$2 == p { print $1; exit }')
+              [ -n "$MCP_COMMIT" ] && break
+            done
+          fi
+          if [ -z "$MCP_COMMIT" ]; then
+            echo "::error::Failed to resolve acl2-mcp ref '${MCP_REF}' (not a branch, tag or commit of ${ACL2_MCP_REPO}?)"
+            exit 1
+          fi
+          echo "acl2_mcp_ref=${MCP_REF}" >> $GITHUB_OUTPUT
+          echo "acl2_mcp_commit=${MCP_COMMIT}" >> $GITHUB_OUTPUT
+          echo "Installing acl2-mcp ${MCP_REF} = ${MCP_COMMIT}"
 
           # The image names and the reduced book lists are decided together,
           # here and nowhere else, so that a quick test build can only ever
@@ -330,6 +372,8 @@ jobs:
           labels: |
             org.opencontainers.image.revision=${{ needs.resolve-commit.outputs.acl2_commit }}
             org.opencontainers.image.source=https://github.com/acl2/acl2
+            org.opencontainers.image.created=${{ needs.resolve-commit.outputs.build_date }}
+            edu.kestrel.acl2.revision=${{ needs.resolve-commit.outputs.acl2_commit }}
             org.opencontainers.image.description=${{ needs.resolve-commit.outputs.quick_test == 'true' && format('QUICK TEST BUILD, only {0} certified. ', needs.resolve-commit.outputs.kcerts_books) || '' }}ACL2 ${{ needs.resolve-commit.outputs.image_tag }} on SBCL, kestrel/top books certified, with STP and Z3
 
       # Pushes are separate from the builds so that a failed push can be
@@ -373,10 +417,14 @@ jobs:
             CERT_JOBS=${{ inputs.cert_jobs }}
             KCERTS_BOOKS=${{ needs.resolve-commit.outputs.kcerts_books }}
             REGRESSION_BOOKS=${{ needs.resolve-commit.outputs.regression_books }}
+            ACL2_MCP_REPO=${{ env.ACL2_MCP_REPO }}
+            ACL2_MCP_COMMIT=${{ needs.resolve-commit.outputs.acl2_mcp_commit }}
           labels: |
             org.opencontainers.image.revision=${{ needs.resolve-commit.outputs.acl2_commit }}
             org.opencontainers.image.source=https://github.com/acl2/acl2
-            org.opencontainers.image.description=${{ needs.resolve-commit.outputs.quick_test == 'true' && format('QUICK TEST BUILD, only {0} and {1} certified, no corpus. ', needs.resolve-commit.outputs.kcerts_books, needs.resolve-commit.outputs.regression_books) || '' }}ACL2 ${{ needs.resolve-commit.outputs.image_tag }} on SBCL, all regression books certified, with STP and Z3
+            org.opencontainers.image.created=${{ needs.resolve-commit.outputs.build_date }}
+            edu.kestrel.acl2.revision=${{ needs.resolve-commit.outputs.acl2_commit }}
+            org.opencontainers.image.description=${{ needs.resolve-commit.outputs.quick_test == 'true' && format('QUICK TEST BUILD, only {0} and {1} certified, no corpus. ', needs.resolve-commit.outputs.kcerts_books, needs.resolve-commit.outputs.regression_books) || '' }}ACL2 ${{ needs.resolve-commit.outputs.image_tag }} on SBCL, all regression books certified, with STP, Z3, and acl2-mcp
 
       # Pushed separately for the same reason as the kcerts image.  The
       # pushed digest, for the build information, is read back from the
@@ -430,6 +478,8 @@ jobs:
             echo "Platform:       linux/${ARCH}"
             echo "Quick test:     ${{ needs.resolve-commit.outputs.quick_test }}"
             echo "ACL2:           ${{ needs.resolve-commit.outputs.acl2_commit }} (${{ needs.resolve-commit.outputs.build_type }})"
+            echo "acl2-mcp:       $(docker image inspect --format '{{index .Config.Labels "edu.kestrel.acl2-mcp.revision"}}' "${IMAGE_ID}")"
+            echo "Build date:     ${{ needs.resolve-commit.outputs.build_date }}"
             echo "acl2-docker:    ${{ needs.resolve-commit.outputs.docker_commit }} (${{ env.PUBLIC_REPO }}, ref ${{ needs.resolve-commit.outputs.docker_ref }})"
             echo "Cert jobs:      ${{ inputs.cert_jobs || 'all cores' }}"
             echo "Workflow run:   ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID} (attempt ${GITHUB_RUN_ATTEMPT}, ${{ github.event_name }})"
@@ -454,7 +504,8 @@ jobs:
               echo "  ACL2:         $(git -C "${ACL2_ROOT}" log -1 --format="%H %cd")"
               echo "  SBCL:         $(sbcl --version)"
               echo "  STP:          $(stp --version | head -1)$(stp --version | grep -q -- -DUSE_CRYPTOMINISAT && echo ", with CryptoMiniSat")"
-              echo "  Z3:           $(z3 --version)"'
+              echo "  Z3:           $(z3 --version)"
+              echo "  MCP SDK:      $(grep -i "^mcp==" /opt/acl2-mcp/venv-freeze.txt)"'
           } > "${dir}/build-info.txt"
           cat "${dir}/build-info.txt"
           image_name="${{ needs.resolve-commit.outputs.image_name }}"
@@ -579,6 +630,8 @@ jobs:
           labels: |
             org.opencontainers.image.revision=${{ needs.resolve-commit.outputs.acl2_commit }}
             org.opencontainers.image.source=https://github.com/acl2/acl2
+            org.opencontainers.image.created=${{ needs.resolve-commit.outputs.build_date }}
+            edu.kestrel.acl2.revision=${{ needs.resolve-commit.outputs.acl2_commit }}
             org.opencontainers.image.description=${{ needs.resolve-commit.outputs.quick_test == 'true' && format('QUICK TEST BUILD, only {0} certified. ', needs.resolve-commit.outputs.kcerts_books) || '' }}ACL2 ${{ needs.resolve-commit.outputs.image_tag }} on SBCL, kestrel/top books certified, with STP and Z3
 
       # Pushed separately from the build so that a failed push can be retried
@@ -620,10 +673,14 @@ jobs:
             CERT_JOBS=${{ inputs.cert_jobs }}
             KCERTS_BOOKS=${{ needs.resolve-commit.outputs.kcerts_books }}
             REGRESSION_BOOKS=${{ needs.resolve-commit.outputs.regression_books }}
+            ACL2_MCP_REPO=${{ env.ACL2_MCP_REPO }}
+            ACL2_MCP_COMMIT=${{ needs.resolve-commit.outputs.acl2_mcp_commit }}
           labels: |
             org.opencontainers.image.revision=${{ needs.resolve-commit.outputs.acl2_commit }}
             org.opencontainers.image.source=https://github.com/acl2/acl2
-            org.opencontainers.image.description=${{ needs.resolve-commit.outputs.quick_test == 'true' && format('QUICK TEST BUILD, only {0} and {1} certified, no corpus. ', needs.resolve-commit.outputs.kcerts_books, needs.resolve-commit.outputs.regression_books) || '' }}ACL2 ${{ needs.resolve-commit.outputs.image_tag }} on SBCL, all regression books certified, with STP and Z3
+            org.opencontainers.image.created=${{ needs.resolve-commit.outputs.build_date }}
+            edu.kestrel.acl2.revision=${{ needs.resolve-commit.outputs.acl2_commit }}
+            org.opencontainers.image.description=${{ needs.resolve-commit.outputs.quick_test == 'true' && format('QUICK TEST BUILD, only {0} and {1} certified, no corpus. ', needs.resolve-commit.outputs.kcerts_books, needs.resolve-commit.outputs.regression_books) || '' }}ACL2 ${{ needs.resolve-commit.outputs.image_tag }} on SBCL, all regression books certified, with STP, Z3, and acl2-mcp
 
       - name: Push allcerts arm64 image
         id: push
@@ -667,6 +724,8 @@ jobs:
             echo "Platform:       linux/${ARCH}"
             echo "Quick test:     ${{ needs.resolve-commit.outputs.quick_test }}"
             echo "ACL2:           ${{ needs.resolve-commit.outputs.acl2_commit }} (${{ needs.resolve-commit.outputs.build_type }})"
+            echo "acl2-mcp:       $(docker image inspect --format '{{index .Config.Labels "edu.kestrel.acl2-mcp.revision"}}' "${IMAGE_ID}")"
+            echo "Build date:     ${{ needs.resolve-commit.outputs.build_date }}"
             echo "acl2-docker:    ${{ needs.resolve-commit.outputs.docker_commit }} (${{ env.PUBLIC_REPO }}, ref ${{ needs.resolve-commit.outputs.docker_ref }})"
             echo "Cert jobs:      ${{ inputs.cert_jobs || 'all cores' }}"
             echo "Workflow run:   ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID} (attempt ${GITHUB_RUN_ATTEMPT}, ${{ github.event_name }})"
@@ -691,7 +750,8 @@ jobs:
               echo "  ACL2:         $(git -C "${ACL2_ROOT}" log -1 --format="%H %cd")"
               echo "  SBCL:         $(sbcl --version)"
               echo "  STP:          $(stp --version | head -1)$(stp --version | grep -q -- -DUSE_CRYPTOMINISAT && echo ", with CryptoMiniSat")"
-              echo "  Z3:           $(z3 --version)"'
+              echo "  Z3:           $(z3 --version)"
+              echo "  MCP SDK:      $(grep -i "^mcp==" /opt/acl2-mcp/venv-freeze.txt)"'
           } > "${dir}/build-info.txt"
           cat "${dir}/build-info.txt"
           image_name="${{ needs.resolve-commit.outputs.image_name }}"
@@ -853,6 +913,7 @@ jobs:
             echo "| Additional Tag | \`latest\` (auto) |" >> $GITHUB_STEP_SUMMARY
           fi
           echo "| acl2-docker | \`${{ needs.resolve-commit.outputs.docker_commit }}\` (\`${{ needs.resolve-commit.outputs.docker_ref }}\`) |" >> $GITHUB_STEP_SUMMARY
+          echo "| acl2-mcp | \`${{ needs.resolve-commit.outputs.acl2_mcp_commit }}\` (\`${{ needs.resolve-commit.outputs.acl2_mcp_ref }}\`) |" >> $GITHUB_STEP_SUMMARY
           echo "| linux/amd64 build | ${{ needs.build-allcerts-amd64.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| linux/arm64 build | ${{ needs.build-allcerts-arm64.result }} |" >> $GITHUB_STEP_SUMMARY
           if [ -n "${{ inputs.cert_jobs }}" ]; then
@@ -895,7 +956,8 @@ jobs:
             else
               echo "linux/amd64 and linux/arm64.  Contains all regression books with" >> $GITHUB_STEP_SUMMARY
               echo "their certifications, the files Emacs's acl2-doc reads for the full" >> $GITHUB_STEP_SUMMARY
-              echo "manual, the agent corpus, and the STP and Z3 solvers.  See INSTALL.md." >> $GITHUB_STEP_SUMMARY
+              echo "manual, the agent corpus, the STP and Z3 solvers, and the acl2-mcp" >> $GITHUB_STEP_SUMMARY
+              echo "server.  See INSTALL.md." >> $GITHUB_STEP_SUMMARY
               echo "" >> $GITHUB_STEP_SUMMARY
               echo "Also pushed along the way, the two halves of the kcerts image:" >> $GITHUB_STEP_SUMMARY
               echo "\`${{ env.REGISTRY }}/${{ needs.resolve-commit.outputs.kcerts_image_name }}:${{ needs.resolve-commit.outputs.image_tag }}-amd64\` and \`-arm64\`" >> $GITHUB_STEP_SUMMARY

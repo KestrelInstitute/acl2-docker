@@ -47,9 +47,9 @@ enough detail to reproduce either.
 |-------|-----------|----------|---------|
 | `ghcr.io/kestrelinstitute/acl2` | linux/amd64 + linux/arm64 | SBCL + ACL2 + books as source (not certified) | by hand, occasionally |
 | `ghcr.io/kestrelinstitute/acl2-kcerts` | linux/amd64 + linux/arm64 | Everything in the lean image, **plus all books reachable from `kestrel/top` certified**, plus the **STP** solver (for Axe) and **Z3** (for Smtlink) | by hand, occasionally |
-| `ghcr.io/kestrelinstitute/acl2-allcerts` | linux/amd64 + linux/arm64 | Everything in the lean image, **plus all books of the standard `make regression` suite certified**, plus **STP** and **Z3**, plus the xdoc agent corpus and the full manual for Emacs's `acl2-doc` | by hand, occasionally |
+| `ghcr.io/kestrelinstitute/acl2-allcerts` | linux/amd64 + linux/arm64 | Everything in the lean image, **plus all books of the standard `make regression` suite certified**, plus **STP** and **Z3**, plus the xdoc agent corpus, the full manual for Emacs's `acl2-doc`, and the **acl2-mcp** server for agents | by hand, occasionally |
 | `ghcr.io/kestrelinstitute/acl2-kcerts-nightly` | linux/amd64 only | The same contents as `acl2-kcerts` | every night that ACL2 master has changed — **paused at present** |
-| `ghcr.io/kestrelinstitute/kestrel-allcerts-java` | linux/amd64 + linux/arm64 | The contents of `acl2-allcerts`, but from ACL2's `testing-kestrel` branch, **plus the slow books that `make regression` skips and the Axe JVM examples certified**, plus a JDK and the Java class library the Axe JVM tools read | **every night** that `testing-kestrel` has changed |
+| `ghcr.io/kestrelinstitute/kestrel-allcerts-java` | linux/amd64 + linux/arm64 | The contents of `acl2-allcerts` except acl2-mcp, but from ACL2's `testing-kestrel` branch, **plus the slow books that `make regression` skips and the Axe JVM examples certified**, plus a JDK and the Java class library the Axe JVM tools read | **every night** that `testing-kestrel` has changed |
 
 The first four use the same Dockerfile.  The lean image is the `runtime` build
 target; `cert-base` extends `runtime` with the solvers; `kcerts` extends
@@ -349,6 +349,15 @@ This is also why the nightly is amd64 only.
   `ACL2_DOC_GENERATE_SUPPORTING_FILES=t` (set by `make
   regression-everything`, and passed to `make regression` by the allcerts
   build).
+- **acl2-mcp** (allcerts only): the
+  [acl2-mcp](https://github.com/bendyarm/acl2-mcp) server, as of the head
+  of its `main` branch when the image was built (the image's
+  `edu.kestrel.acl2-mcp.revision` label and `/opt/acl2-mcp/COMMIT` give the
+  commit), with its sources and skills for agents in
+  `/opt/acl2-mcp`, its virtual environment in `/opt/acl2-mcp/venv`, and
+  `acl2-mcp` on the `PATH`.  It runs as any user and with a read-only root
+  file system; INSTALL.md gives the `docker run` command.  The image also
+  sets `ACL2_CUSTOMIZATION=NONE` and `LANG=C.UTF-8`.
 - **STP** (built from a pinned release of <https://github.com/stp/stp>,
   with CryptoMiniSat as its default SAT solver), used by the Axe toolkit.
   Axe's own `teststp.bash` sanity test is run during the build, before

@@ -16,7 +16,8 @@
 #
 #   allcerts   - Large image: everything in 'kcerts', plus the rest of the
 #                books of the standard "make regression" suite certified,
-#                and the files Emacs's acl2-doc reads for the full manual.
+#                the files Emacs's acl2-doc reads for the full manual, the
+#                xdoc agent corpus, and the acl2-mcp server for agents.
 #                Built for linux/amd64 and linux/arm64 by the
 #                allcerts workflow in KestrelInstitute/acl2-docker-ci
 #
@@ -69,6 +70,13 @@ ARG SBCL_SHA256=5f2cd5bb7d3e6d9149a59c05acd8429b3be1849211769e5a37451d001e196d7f
 #                       regression builds.  Default blank: kestrel/top and
 #                       the full regression.  Never publish such an image
 #                       as acl2-kcerts or acl2-allcerts.
+#
+# Build arguments used only by the 'allcerts' target:
+#   ACL2_MCP_REPO     - the acl2-mcp repository to install the server from
+#   ACL2_MCP_COMMIT   - the acl2-mcp commit (full hash) or branch to install
+#                       (default: main; the allcerts workflow passes the
+#                       commit that main is at, so the image's label
+#                       records it)
 
 # =============================================================================
 # Stage 1: Build SBCL from source
@@ -208,10 +216,14 @@ RUN cd books && make ACL2=/root/acl2/saved_acl2 build/Makefile-features
 
 # Gather SBCL and ACL2 under /stage so the runtime stage takes both in a
 # single COPY (see there).  The sbcl-acl2 wrapper is only for the build above.
+# Nothing in the ACL2 tree is left writable by group or others (the ACL2
+# build makes its copies of the sources in saved/ writable by anyone), so a
+# user other than root can read ACL2 and the books but not change them.
 RUN mkdir -p /stage/usr /stage/root && \
     cp -a /usr/local /stage/usr/local && \
     rm /stage/usr/local/bin/sbcl-acl2 && \
-    mv /root/acl2 /stage/root/acl2
+    mv /root/acl2 /stage/root/acl2 && \
+    chmod -R go-w /stage/root/acl2
 
 # =============================================================================
 # Stage 3: Common runtime environment (shared by all final targets)
@@ -266,6 +278,11 @@ FROM runtime-base AS runtime
 # for ACL2 while reusing an older SBCL here, and every book then fails with
 # "core was built for runtime ... but this is ...".
 COPY --from=acl2-builder /stage/ /
+
+# The Lisp that ACL2 runs on, recorded in every image built from here.
+ARG SBCL_VERSION
+LABEL edu.kestrel.acl2.lisp="SBCL" \
+      edu.kestrel.acl2.lisp-version="${SBCL_VERSION}"
 
 # Fail here, not during certification, if SBCL cannot run the ACL2 core.
 RUN echo '(good-bye)' | "${ACL2}" > /dev/null
@@ -696,3 +713,45 @@ RUN if [ -z "${REGRESSION_BOOKS}" ]; then \
     else \
       echo "QUICK TEST BUILD: no agent corpus."; \
     fi
+
+# ---- acl2-mcp ----
+# The MCP server for ACL2 (https://github.com/bendyarm/acl2-mcp), at
+# ACL2_MCP_COMMIT, so that one image holds ACL2, the certified books, the
+# corpus and the server, pinned together.  These are the last layers, so a
+# new acl2-mcp commit rebuilds only them.
+#   /opt/acl2-mcp            the acl2-mcp sources at that commit, without
+#                            git history; for-agents/.claude/skills holds
+#                            the skills for agents that use the server
+#   /opt/acl2-mcp/COMMIT     the commit's full hash
+#   /opt/acl2-mcp/venv       its Python virtual environment
+#   /opt/acl2-mcp/venv-freeze.txt
+#                            the versions of the packages in the venv
+#   /usr/local/bin/acl2-mcp  a link to the server, which puts it on PATH
+#                            without the venv's python shadowing python3
+# Everything belongs to root and is not writable by others, so the server
+# runs as any user, also with a read-only root file system (see INSTALL.md
+# for the docker run command).  The last command checks that the server
+# starts and answers an MCP initialize request on its stdout.
+ARG ACL2_MCP_REPO=https://github.com/bendyarm/acl2-mcp
+ARG ACL2_MCP_COMMIT=main
+RUN git init -q /opt/acl2-mcp && \
+    git -C /opt/acl2-mcp fetch -q --depth 1 "${ACL2_MCP_REPO}" "${ACL2_MCP_COMMIT}" && \
+    git -C /opt/acl2-mcp checkout -q FETCH_HEAD && \
+    git -C /opt/acl2-mcp rev-parse HEAD > /opt/acl2-mcp/COMMIT && \
+    rm -rf /opt/acl2-mcp/.git && \
+    python3 -m venv /opt/acl2-mcp/venv && \
+    /opt/acl2-mcp/venv/bin/pip install --no-cache-dir --quiet /opt/acl2-mcp && \
+    rm -rf /opt/acl2-mcp/build /opt/acl2-mcp/*.egg-info && \
+    /opt/acl2-mcp/venv/bin/pip freeze > /opt/acl2-mcp/venv-freeze.txt && \
+    ln -s /opt/acl2-mcp/venv/bin/acl2-mcp /usr/local/bin/acl2-mcp && \
+    ls /opt/acl2-mcp/for-agents/.claude/skills && \
+    printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"docker-build","version":"1"}}}' \
+      | timeout 120 acl2-mcp | grep '"serverInfo"'
+
+LABEL edu.kestrel.acl2-mcp.revision="${ACL2_MCP_COMMIT}"
+
+# Image defaults, for ACL2 sessions that start the same way every time: no
+# ACL2 customization file (not even one in the working directory), and a
+# UTF-8 locale.
+ENV ACL2_CUSTOMIZATION=NONE \
+    LANG=C.UTF-8
