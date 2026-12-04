@@ -22,8 +22,10 @@ enough detail to reproduce either.
   installed, no books certified), `kcerts`, and `allcerts`.
 - `Dockerfile.allcerts-with-java` — the `kestrel-allcerts-java` image:
   starts from the main Dockerfile's `cert-base`, adds a JDK and the Java
-  assets the Axe JVM tools read, and certifies the regression plus the
-  Axe JVM examples (its header comment explains the two-step build).
+  assets the Axe JVM tools read, and certifies all books as
+  `make regression-everything` does (the regression plus the books it
+  leaves out as slow) plus the Axe JVM examples (its header comment
+  explains the two-step build).
 - `INSTALL.md` — installing and running the images, including from Claude
   Cowork and ChatGPT Work cloud sessions.
 - `.github/workflows/` — the nightly build that runs on GitHub-hosted
@@ -47,7 +49,7 @@ enough detail to reproduce either.
 | `ghcr.io/kestrelinstitute/acl2-kcerts` | linux/amd64 + linux/arm64 | Everything in the lean image, **plus all books reachable from `kestrel/top` certified**, plus the **STP** solver (for Axe) and **Z3** (for Smtlink) | by hand, occasionally |
 | `ghcr.io/kestrelinstitute/acl2-allcerts` | linux/amd64 + linux/arm64 | Everything in the lean image, **plus all books of the standard `make regression` suite certified**, plus **STP** and **Z3**, plus the xdoc agent corpus | by hand, occasionally |
 | `ghcr.io/kestrelinstitute/acl2-kcerts-nightly` | linux/amd64 only | The same contents as `acl2-kcerts` | every night that ACL2 master has changed — **paused at present** |
-| `ghcr.io/kestrelinstitute/kestrel-allcerts-java` | linux/amd64 + linux/arm64 | The contents of `acl2-allcerts`, but from ACL2's `testing-kestrel` branch, **plus the Axe JVM examples certified**, plus a JDK and the Java class library the Axe JVM tools read | **every night** that `testing-kestrel` has changed |
+| `ghcr.io/kestrelinstitute/kestrel-allcerts-java` | linux/amd64 + linux/arm64 | The contents of `acl2-allcerts`, but from ACL2's `testing-kestrel` branch, **plus the slow books that `make regression` skips and the Axe JVM examples certified**, plus the full manual for Emacs's `acl2-doc`, a JDK, and the Java class library the Axe JVM tools read | **every night** that `testing-kestrel` has changed |
 
 The first four use the same Dockerfile.  The lean image is the `runtime` build
 target; `cert-base` extends `runtime` with the solvers; `kcerts` extends
@@ -328,9 +330,13 @@ This is also why the nightly is amd64 only.
     is everything except the `SLOW_BOOKS` list in `books/GNUmakefile`,
     which excludes a handful of very slow books and, e.g., the x86isa and
     filesystem proof developments).
-  - **kestrel-allcerts-java**: the same regression (from `testing-kestrel`),
-    plus the books under `kestrel/axe/jvm/examples`, which the regression
-    excludes because they need the Java assets that only this image has.
+  - **kestrel-allcerts-java**: all books as `make regression-everything`
+    certifies them (from `testing-kestrel`), that is, the allcerts books
+    plus the `SLOW_BOOKS`, plus the books under `kestrel/axe/jvm/examples`,
+    which make leaves out because they need the Java assets that only this
+    image has.  `make regression-everything` also writes the files Emacs's
+    `acl2-doc` reads for the full manual
+    (`books/system/doc/rendered-doc-combined.lsp` and `acl2-doc-search`).
 - **STP** (built from a pinned release of <https://github.com/stp/stp>,
   with CryptoMiniSat as its default SAT solver), used by the Axe toolkit.
   Axe's own `teststp.bash` sanity test is run during the build, before

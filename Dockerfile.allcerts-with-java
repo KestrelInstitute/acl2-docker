@@ -1,16 +1,19 @@
 # =============================================================================
 # allcerts-with-java: the allcerts image plus Java, for the Axe JVM examples
 # =============================================================================
-# Builds an image like 'allcerts' (all regression books certified, STP and
-# Z3 included, xdoc agent corpus) that ALSO contains:
+# Builds an image like 'allcerts' (STP and Z3 included, xdoc agent corpus),
+# but with all books certified as 'make regression-everything' certifies
+# them (the standard regression plus the books it leaves out as slow, and
+# the files Emacs's acl2-doc reads), that ALSO contains:
 #   - a JDK (javac/java), for compiling Java code to analyze with the Axe
 #     JVM tools (the Formal Unit Tester, the lifter);
 #   - the Java bootstrap classes (rt.jar, unzipped) that those tools read,
 #     with JAVA_BOOTSTRAP_CLASSES_ROOT pointing at them;
 #   - the Bouncy Castle jar the Axe crypto examples verify against;
 #   - the books under kestrel/axe/jvm/examples certified.  They are excluded
-#     from 'make regression' (see books/GNUmakefile) because they need the
-#     Java assets above, so they are certified here as a separate step.
+#     from 'make regression' and 'make regression-everything' (see
+#     books/GNUmakefile) because they need the Java assets above, so they
+#     are certified here as a separate step.
 # Published as ghcr.io/kestrelinstitute/kestrel-allcerts-java, built from
 # the ACL2 'testing-kestrel' branch (Kestrel's active development branch,
 # synced with master roughly daily).
@@ -146,8 +149,8 @@ WORKDIR ${ACL2_ROOT}
 # =============================================================================
 FROM java-base AS allcerts-java
 
-LABEL org.opencontainers.image.title="ACL2 (all regression books certified) with Java, for the Axe JVM tools"
-LABEL org.opencontainers.image.description="ACL2 theorem prover built on SBCL from the testing-kestrel branch, with all regression books and the Axe JVM examples certified, the STP and Z3 solvers, a JDK, and the Java bootstrap classes"
+LABEL org.opencontainers.image.title="ACL2 (all books certified) with Java, for the Axe JVM tools"
+LABEL org.opencontainers.image.description="ACL2 theorem prover built on SBCL from the testing-kestrel branch, with all books (make regression-everything) and the Axe JVM examples certified, the STP and Z3 solvers, a JDK, and the Java bootstrap classes"
 
 # Build order only, to limit memory use: the two largest kestrel/axe/x86
 # books (about 7.5 and 6 GB) become ready at almost the same time, and this

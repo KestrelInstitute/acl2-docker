@@ -31,9 +31,10 @@
 #   - a JDK, the Java bootstrap classes (rt.jar from Azul Zulu 7 / OpenJDK
 #     7u352, unzipped), and the Bouncy Castle jar the Axe crypto examples
 #     verify
-#   - all books of the standard "make regression" suite certified, PLUS the
-#     kestrel/axe/jvm/examples books (excluded from the regression because
-#     they need the Java assets)
+#   - all books certified as 'make regression-everything' certifies them
+#     (the standard regression plus the books it leaves out as slow, and the
+#     files Emacs's acl2-doc reads), PLUS the kestrel/axe/jvm/examples books
+#     (which make leaves out because they need the Java assets)
 #   - the xdoc agent corpus
 #
 # Both platforms are built on self-hosted runners, at the same time (a full
@@ -350,8 +351,12 @@ jobs:
       # 'docker' driver: layers are cached in the runner's Docker daemon
       # across builds (SBCL, STP, and the JDK layers rarely change), and step
       # 1's image is visible to step 2 by name without a push.  Run
-      # "docker system prune" on the runner occasionally.
+      # "docker system prune" on the runner occasionally.  This is the first
+      # step that talks to the daemon and normally takes seconds; the timeout
+      # fails the job promptly if the daemon is hung, instead of holding the
+      # runner until the job's own timeout.
       - name: Set up Docker Buildx
+        timeout-minutes: 10
         uses: docker/setup-buildx-action@v4
         with:
           driver: docker
@@ -382,8 +387,9 @@ jobs:
             ACL2_BUILD_TYPE=commit
 
       # Step 2: Java tooling and the (downloaded, checksummed) Java assets,
-      # then the regression and the Axe JVM examples, then the corpus.
-      - name: Build and push amd64 image (arch-suffixed tag)
+      # then the regression and the Axe JVM examples, then the corpus.  The
+      # image is pushed by the next step.
+      - name: Build amd64 image (arch-suffixed tag)
         id: build
         uses: docker/build-push-action@v7
         with:
@@ -393,7 +399,8 @@ jobs:
           file: ./Dockerfile.allcerts-with-java
           target: allcerts-java
           platforms: linux/amd64
-          push: ${{ needs.resolve-commit.outputs.push == 'true' }}
+          load: true
+          push: false
           tags: ${{ env.REGISTRY }}/${{ needs.resolve-commit.outputs.image_name }}:${{ needs.resolve-commit.outputs.acl2_commit_short }}-amd64
           build-args: |
             BASE_IMAGE=acl2-cert-base:build
@@ -403,7 +410,31 @@ jobs:
           labels: |
             org.opencontainers.image.revision=${{ needs.resolve-commit.outputs.acl2_commit }}
             org.opencontainers.image.source=https://github.com/acl2/acl2
-            org.opencontainers.image.description=${{ needs.resolve-commit.outputs.quick_test == 'true' && format('QUICK TEST BUILD, only {0} and the JVM examples certified, no corpus. ', needs.resolve-commit.outputs.regression_books) || '' }}ACL2 ${{ needs.resolve-commit.outputs.acl2_branch }}@${{ needs.resolve-commit.outputs.acl2_commit_short }} on SBCL for linux/amd64, all regression books and the Axe JVM examples certified, with STP, Z3, a JDK, and the Java bootstrap classes
+            org.opencontainers.image.description=${{ needs.resolve-commit.outputs.quick_test == 'true' && format('QUICK TEST BUILD, only {0} and the JVM examples certified, no corpus. ', needs.resolve-commit.outputs.regression_books) || '' }}ACL2 ${{ needs.resolve-commit.outputs.acl2_branch }}@${{ needs.resolve-commit.outputs.acl2_commit_short }} on SBCL for linux/amd64, all books (make regression-everything) and the Axe JVM examples certified, with STP, Z3, a JDK, and the Java bootstrap classes
+
+      # Push separately from the build so that a failed push can be retried:
+      # ghcr.io occasionally rejects a push after all its layers have been
+      # uploaded ("unknown blob").  Pushing again skips the layers already in
+      # the registry.  The pushed digest, for the build information, is read
+      # back from the registry.
+      - name: Push amd64 image
+        id: push
+        if: ${{ needs.resolve-commit.outputs.push == 'true' }}
+        env:
+          IMAGE_REF: ${{ env.REGISTRY }}/${{ needs.resolve-commit.outputs.image_name }}:${{ needs.resolve-commit.outputs.acl2_commit_short }}-amd64
+        run: |
+          for attempt in 1 2 3; do
+            if docker push "${IMAGE_REF}"; then
+              break
+            elif [ "${attempt}" = 3 ]; then
+              echo "::error::docker push failed 3 times"
+              exit 1
+            fi
+            echo "::warning::docker push failed (attempt ${attempt}); retrying in 60 seconds"
+            sleep 60
+          done
+          digest=$(docker buildx imagetools inspect "${IMAGE_REF}" | awk '/^Digest:/ { print $2; exit }')
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
 
       # Copy the build information the image records (/root/acl2-build-info:
       # certification times, dependency files, the certification runs; see
@@ -419,7 +450,7 @@ jobs:
         env:
           ARCH: amd64
           IMAGE_ID: ${{ steps.build.outputs.imageid }}
-          DIGEST: ${{ steps.build.outputs.digest }}
+          DIGEST: ${{ steps.push.outputs.digest }}
           IMAGE_REF: ${{ env.REGISTRY }}/${{ needs.resolve-commit.outputs.image_name }}:${{ needs.resolve-commit.outputs.acl2_commit_short }}-amd64
         run: |
           set -eu
@@ -538,8 +569,12 @@ jobs:
 
       # 'docker' driver: layers are cached in Docker Desktop's daemon across
       # builds (SBCL, STP, and the JDK layers rarely change), and step 1's
-      # image is visible to step 2 by name without a push.
+      # image is visible to step 2 by name without a push.  This is the first
+      # step that talks to the daemon and normally takes seconds; the timeout
+      # fails the job promptly if Docker Desktop is hung, instead of holding
+      # the runner until the job's own timeout.
       - name: Set up Docker Buildx
+        timeout-minutes: 10
         uses: docker/setup-buildx-action@v4
         with:
           driver: docker
@@ -580,8 +615,9 @@ jobs:
             ACL2_BUILD_TYPE=commit
 
       # Step 2: Java tooling and the (downloaded, checksummed) Java assets,
-      # then the regression and the Axe JVM examples, then the corpus.
-      - name: Build and push arm64 image (arch-suffixed tag)
+      # then the regression and the Axe JVM examples, then the corpus.  The
+      # image is pushed by the next step.
+      - name: Build arm64 image (arch-suffixed tag)
         id: build
         uses: docker/build-push-action@v7
         with:
@@ -591,7 +627,8 @@ jobs:
           file: ./Dockerfile.allcerts-with-java
           target: allcerts-java
           platforms: linux/arm64
-          push: ${{ needs.resolve-commit.outputs.push == 'true' }}
+          load: true
+          push: false
           tags: ${{ env.REGISTRY }}/${{ needs.resolve-commit.outputs.image_name }}:${{ needs.resolve-commit.outputs.acl2_commit_short }}-arm64
           build-args: |
             BASE_IMAGE=acl2-cert-base:build
@@ -601,7 +638,28 @@ jobs:
           labels: |
             org.opencontainers.image.revision=${{ needs.resolve-commit.outputs.acl2_commit }}
             org.opencontainers.image.source=https://github.com/acl2/acl2
-            org.opencontainers.image.description=${{ needs.resolve-commit.outputs.quick_test == 'true' && format('QUICK TEST BUILD, only {0} and the JVM examples certified, no corpus. ', needs.resolve-commit.outputs.regression_books) || '' }}ACL2 ${{ needs.resolve-commit.outputs.acl2_branch }}@${{ needs.resolve-commit.outputs.acl2_commit_short }} on SBCL for linux/arm64, all regression books and the Axe JVM examples certified, with STP, Z3, a JDK, and the Java bootstrap classes
+            org.opencontainers.image.description=${{ needs.resolve-commit.outputs.quick_test == 'true' && format('QUICK TEST BUILD, only {0} and the JVM examples certified, no corpus. ', needs.resolve-commit.outputs.regression_books) || '' }}ACL2 ${{ needs.resolve-commit.outputs.acl2_branch }}@${{ needs.resolve-commit.outputs.acl2_commit_short }} on SBCL for linux/arm64, all books (make regression-everything) and the Axe JVM examples certified, with STP, Z3, a JDK, and the Java bootstrap classes
+
+      # Push separately from the build so that a failed push can be retried
+      # (see the amd64 job).  The push uses the job-local Docker config.
+      - name: Push arm64 image
+        id: push
+        if: ${{ needs.resolve-commit.outputs.push == 'true' }}
+        env:
+          IMAGE_REF: ${{ env.REGISTRY }}/${{ needs.resolve-commit.outputs.image_name }}:${{ needs.resolve-commit.outputs.acl2_commit_short }}-arm64
+        run: |
+          for attempt in 1 2 3; do
+            if docker push "${IMAGE_REF}"; then
+              break
+            elif [ "${attempt}" = 3 ]; then
+              echo "::error::docker push failed 3 times"
+              exit 1
+            fi
+            echo "::warning::docker push failed (attempt ${attempt}); retrying in 60 seconds"
+            sleep 60
+          done
+          digest=$(docker buildx imagetools inspect "${IMAGE_REF}" | awk '/^Digest:/ { print $2; exit }')
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
 
       # Copy the build information the image records (/root/acl2-build-info:
       # certification times, dependency files, the certification runs; see
@@ -617,7 +675,7 @@ jobs:
         env:
           ARCH: arm64
           IMAGE_ID: ${{ steps.build.outputs.imageid }}
-          DIGEST: ${{ steps.build.outputs.digest }}
+          DIGEST: ${{ steps.push.outputs.digest }}
           IMAGE_REF: ${{ env.REGISTRY }}/${{ needs.resolve-commit.outputs.image_name }}:${{ needs.resolve-commit.outputs.acl2_commit_short }}-arm64
         run: |
           set -eu
@@ -805,9 +863,10 @@ jobs:
               echo "\`${{ needs.resolve-commit.outputs.regression_books }}\` and the Axe JVM examples are certified," >> $GITHUB_STEP_SUMMARY
               echo "with STP and Z3, a JDK, and the Java bootstrap classes; no agent corpus." >> $GITHUB_STEP_SUMMARY
             else
-              echo "linux/amd64 and linux/arm64.  Contains all regression books and the" >> $GITHUB_STEP_SUMMARY
-              echo "Axe JVM examples with their certifications, STP and Z3, a JDK, and" >> $GITHUB_STEP_SUMMARY
-              echo "the Java bootstrap classes (JAVA_BOOTSTRAP_CLASSES_ROOT is set)." >> $GITHUB_STEP_SUMMARY
+              echo "linux/amd64 and linux/arm64.  Contains all books (make" >> $GITHUB_STEP_SUMMARY
+              echo "regression-everything) and the Axe JVM examples with their" >> $GITHUB_STEP_SUMMARY
+              echo "certifications, STP and Z3, a JDK, and the Java bootstrap classes" >> $GITHUB_STEP_SUMMARY
+              echo "(JAVA_BOOTSTRAP_CLASSES_ROOT is set)." >> $GITHUB_STEP_SUMMARY
             fi
             echo "" >> $GITHUB_STEP_SUMMARY
             # The package is meant to be public, but ghcr.io creates a NEW

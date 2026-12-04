@@ -17,7 +17,7 @@ download, and how fresh their ACL2 is:
 | `ghcr.io/kestrelinstitute/acl2-kcerts` | `kestrel/top` and everything it depends on, plus the STP and Z3 solvers | amd64, arm64 | 3 GB | master at build time; rebuilt occasionally | Apple Silicon (native arm64); the Kestrel libraries and Axe, ready to include |
 | `ghcr.io/kestrelinstitute/acl2-kcerts-nightly` | same as `acl2-kcerts` | amd64 | 3 GB | master as of its last nightly build (**nightly builds paused at present**) | the freshest ACL2 with the Kestrel libraries, on amd64 |
 | `ghcr.io/kestrelinstitute/acl2-allcerts` | the full `make regression` suite, plus STP and Z3, plus the xdoc agent corpus | amd64, arm64 | 6 GB | master at build time; rebuilt occasionally | everything pre-certified; documentation lookup for agents |
-| `ghcr.io/kestrelinstitute/kestrel-allcerts-java` | everything in `acl2-allcerts`, plus the Axe JVM examples, plus a JDK and the Java class library the Axe JVM tools read | amd64, arm64 | 6 GB | **`testing-kestrel`** branch (Kestrel's development branch, synced with master roughly daily); rebuilt nightly when the branch has changed | everything pre-certified, and the Axe JVM tools (Formal Unit Tester, JVM lifter) ready to use |
+| `ghcr.io/kestrelinstitute/kestrel-allcerts-java` | everything in `acl2-allcerts`, plus the slow books that `make regression` skips, the Axe JVM examples, the full manual for Emacs's `acl2-doc`, a JDK, and the Java class library the Axe JVM tools read | amd64, arm64 | 6 GB | **`testing-kestrel`** branch (Kestrel's development branch, synced with master roughly daily); rebuilt nightly when the branch has changed | everything pre-certified, and the Axe JVM tools (Formal Unit Tester, JVM lifter) ready to use |
 
 Download sizes are compressed; the images take roughly three times that
 on disk (tens of GB for the allcerts images).  Current sizes are shown on
@@ -139,12 +139,12 @@ Notes:
   - allcerts: everything in `make regression`, which is all books except
     the `SLOW_BOOKS` list in `books/GNUmakefile` (a handful of very slow
     books, e.g. the x86isa and filesystem proof developments).
-  - kestrel-allcerts-java: everything in `make regression` (as for
-    allcerts, but from the `testing-kestrel` branch), plus the books under
-    `kestrel/axe/jvm/examples` (the Formal Unit Tester examples and the
-    Axe crypto proofs), which the regression leaves out because they need
-    the Java class library that only this image has.  See "The Java Image"
-    below.
+  - kestrel-allcerts-java: everything in `make regression-everything`
+    (from the `testing-kestrel` branch), that is, the allcerts books plus
+    the `SLOW_BOOKS`, plus the books under `kestrel/axe/jvm/examples` (the
+    Formal Unit Tester examples and the Axe crypto proofs), which make
+    leaves out because they need the Java class library that only this
+    image has.  See "The Java Image" below.
 - **Removed artifacts**: to keep the image (relatively) small, files not
   needed after certification were deleted: `.cert.out` proof logs (and
   the `.acl2x.out`/`.pcert*.out` logs), `.cert.time`, and `workxxx`
@@ -185,7 +185,7 @@ Notes:
 ## The Java Image (`kestrel-allcerts-java`)
 
 `kestrel-allcerts-java` is an allcerts image with the extras that the Axe
-JVM tools need.  It differs from `acl2-allcerts` in three ways:
+JVM tools need.  It differs from `acl2-allcerts` in four ways:
 
 - **ACL2 branch**: built from `testing-kestrel`, Kestrel's development
   branch, which is synced with master roughly daily.  Inside the image the
@@ -204,9 +204,18 @@ JVM tools need.  It differs from `acl2-allcerts` in three ways:
   is at `.../examples/crypto/jce-jdk13-134.jar`.)  Nothing from that
   library is ever executed; Axe reads its `.class` files as data, which is
   also why an x64 build of it serves an arm64 image.
-- **Extra certified books**: the examples under `kestrel/axe/jvm/examples`
-  (`formal-unit-tests/` and `crypto/`), which the ordinary regression
-  skips because they need the class library.
+- **Extra certified books**: it runs `make regression-everything` (`make
+  all` in `books/`) rather than `make regression`, so it also certifies
+  the `SLOW_BOOKS` that `make regression` skips (a handful of very slow
+  books, and the x86isa and filesystem proof developments); and it
+  certifies the examples under `kestrel/axe/jvm/examples`
+  (`formal-unit-tests/` and `crypto/`), which make leaves out because they
+  need the class library.
+- **Emacs `acl2-doc` manual**: `make regression-everything` also writes
+  the files Emacs's `acl2-doc` mode reads for the full manual, the books'
+  topics included (`books/system/doc/rendered-doc-combined.lsp` and
+  `acl2-doc-search`, about 440 MB); `acl2-allcerts` has only
+  `rendered-doc.lsp`, the ACL2 system documentation.
 
 **Running the Formal Unit Tester.**  Everything it needs is in place
 (`ACL2`, `JAVA_BOOTSTRAP_CLASSES_ROOT`, STP on the `PATH`, the tester book
