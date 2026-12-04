@@ -37,11 +37,11 @@
 # the usual tags (master-abc1234, latest).  The image is pushed to
 # ghcr.io/kestrelinstitute/acl2-kcerts.
 #
-# Tip: the allcerts workflow also pushes the amd64 arch-suffixed kcerts tag
+# Tip: the allcerts workflow also pushes both arch-suffixed kcerts tags
 # (its 'allcerts' stage builds on the 'kcerts' stage).  If allcerts has
-# already run for the same commit, this workflow's amd64 job comes straight
-# from that runner's Docker cache and finishes quickly; the real work here
-# is the arm64 build on the Mac.
+# already run for the same commit, both of this workflow's build jobs come
+# straight from the runners' Docker caches and finish quickly, leaving only
+# the manifest as new work.
 #
 # The build is STRICT: if any book fails to certify, that platform's build
 # fails and no manifest is pushed.  Certification runs with --keep-going, so

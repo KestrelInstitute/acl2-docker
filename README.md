@@ -45,7 +45,7 @@ enough detail to reproduce either.
 |-------|-----------|----------|---------|
 | `ghcr.io/kestrelinstitute/acl2` | linux/amd64 + linux/arm64 | SBCL + ACL2 + books as source (not certified) | by hand, occasionally |
 | `ghcr.io/kestrelinstitute/acl2-kcerts` | linux/amd64 + linux/arm64 | Everything in the lean image, **plus all books reachable from `kestrel/top` certified**, plus the **STP** solver (for Axe) and **Z3** (for Smtlink) | by hand, occasionally |
-| `ghcr.io/kestrelinstitute/acl2-allcerts` | linux/amd64 only | Everything in the lean image, **plus all books of the standard `make regression` suite certified**, plus **STP** and **Z3**, plus the xdoc agent corpus | by hand, occasionally |
+| `ghcr.io/kestrelinstitute/acl2-allcerts` | linux/amd64 + linux/arm64 | Everything in the lean image, **plus all books of the standard `make regression` suite certified**, plus **STP** and **Z3**, plus the xdoc agent corpus | by hand, occasionally |
 | `ghcr.io/kestrelinstitute/acl2-kcerts-nightly` | linux/amd64 only | The same contents as `acl2-kcerts` | every night that ACL2 master has changed — **paused at present** |
 | `ghcr.io/kestrelinstitute/kestrel-allcerts-java` | linux/amd64 + linux/arm64 | The contents of `acl2-allcerts`, but from ACL2's `testing-kestrel` branch, **plus the Axe JVM examples certified**, plus a JDK and the Java class library the Axe JVM tools read | **every night** that `testing-kestrel` has changed |
 
@@ -80,10 +80,10 @@ their respective packages):
 - **Specific ref**: tagged `commit-abc1234` only
   - Git is in detached HEAD mode (see INSTALL.md for updating)
 
-Two qualifications.  The kcerts package additionally holds
+Two qualifications.  The kcerts and allcerts packages additionally hold
 per-architecture tags (`master-abc1234-amd64`, `master-abc1234-arm64`);
-these are the carriers from which the multi-platform manifest is assembled
-and can be ignored.  The nightly package has no `commit-*` tags (it always
+these are the carriers from which the multi-platform manifests are
+assembled and can be ignored.  The nightly package has no `commit-*` tags (it always
 builds master) and additionally holds `ckpt-*` tags — internal checkpoints
 of in-progress builds — which can likewise be ignored.
 
@@ -259,12 +259,12 @@ only), takes an ACL2 ref and a parallelism setting as inputs, builds the
 corresponding Dockerfile target, and pushes it under the tags described
 above.  The `kestrel-allcerts-java` workflow is the same kind, but also
 runs nightly (11:14 UTC), building the `testing-kestrel` head when it has
-moved since the last pushed `latest`.  It saves each build's
-certification times and dependency information (see "What's in the
-images with certified books" below) as build artifacts, and has a
-quick-test mode that certifies only `kestrel/axe/top` and pushes to a
-separate test package, for trying Dockerfile changes on both platforms.
-The jobs run on:
+moved since the last pushed `latest`, and has a quick-test mode that
+certifies only `kestrel/axe/top` and pushes to a separate test package,
+for trying Dockerfile changes on both platforms.  The `acl2-allcerts` and
+`kestrel-allcerts-java` workflows save each build's certification times
+and dependency information (see "What's in the images with certified
+books" below) as build artifacts.  The jobs run on:
 
 | Job | Runner |
 |-----|--------|
@@ -273,6 +273,7 @@ The jobs run on:
 | kcerts amd64 | Self-hosted Ubuntu x86-64 server |
 | kcerts arm64 | Self-hosted Apple Silicon Mac |
 | allcerts amd64 | Self-hosted Ubuntu x86-64 server |
+| allcerts arm64 | Self-hosted Apple Silicon Mac |
 | kestrel-allcerts-java amd64 | Self-hosted Ubuntu x86-64 server |
 | kestrel-allcerts-java arm64 | Self-hosted Apple Silicon Mac |
 

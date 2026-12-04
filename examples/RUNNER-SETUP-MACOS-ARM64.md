@@ -1,10 +1,12 @@
 # Setting Up Your Mac as a Self-Hosted ARM64 Runner
 
 *(This file was formerly named `RUNNER-SETUP.md`.  It covers the macOS ARM64
-runner used by the **multi-platform** workflow's `build-arm64` job and the
+runner used by the **multi-platform** workflow's `build-arm64` job, the
 **kcerts** workflow's `build-kcerts-arm64` job (which certifies the
 kestrel/top books for arm64 — give Docker Desktop plenty of memory, 32 GB
-recommended, before dispatching kcerts).  For the Ubuntu x86-64 runner used
+recommended, before dispatching kcerts), and the **allcerts** workflow's
+`build-allcerts-arm64` job (which certifies the full regression for
+arm64).  For the Ubuntu x86-64 runner used
 by the **kcerts** and **allcerts** workflows' amd64 jobs, see
 [RUNNER-SETUP-UBUNTU-AMD64.md](RUNNER-SETUP-UBUNTU-AMD64.md).)*
 

@@ -14,16 +14,16 @@
 #                Built for linux/amd64 and linux/arm64 by the
 #                kcerts workflow in KestrelInstitute/acl2-docker-ci
 #
-#   allcerts   - Large linux/amd64 image: everything in 'kcerts', plus the
-#                rest of the books of the standard "make regression" suite
-#                certified.  Built by the allcerts workflow in
-#                KestrelInstitute/acl2-docker-ci
+#   allcerts   - Large image: everything in 'kcerts', plus the rest of the
+#                books of the standard "make regression" suite certified.
+#                Built for linux/amd64 and linux/arm64 by the
+#                allcerts workflow in KestrelInstitute/acl2-docker-ci
 #
 # ('kcerts' builds on the intermediate 'cert-base' stage, which adds the
 # solvers and a common certify-and-clean script, and 'allcerts' builds on
 # 'kcerts': its regression skips the already-certified kestrel books and
 # certifies the rest.  This layering means an allcerts build produces the
-# (linux/amd64) kcerts image along the way, the two images share their
+# kcerts image along the way, the two images share their
 # kestrel layers, and the allcerts certification artifacts are split across
 # two layers instead of one very large one.)
 #

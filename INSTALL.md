@@ -16,8 +16,8 @@ download, and how fresh their ACL2 is:
 | `ghcr.io/kestrelinstitute/acl2` | none (all books present as source) | amd64, arm64 | 1 GB | master at build time; rebuilt occasionally | the smallest download; certifying your own choice of books |
 | `ghcr.io/kestrelinstitute/acl2-kcerts` | `kestrel/top` and everything it depends on, plus the STP and Z3 solvers | amd64, arm64 | 3 GB | master at build time; rebuilt occasionally | Apple Silicon (native arm64); the Kestrel libraries and Axe, ready to include |
 | `ghcr.io/kestrelinstitute/acl2-kcerts-nightly` | same as `acl2-kcerts` | amd64 | 3 GB | master as of its last nightly build (**nightly builds paused at present**) | the freshest ACL2 with the Kestrel libraries, on amd64 |
-| `ghcr.io/kestrelinstitute/acl2-allcerts` | the full `make regression` suite, plus STP and Z3, plus the xdoc agent corpus | amd64 | 6 GB | master at build time; rebuilt occasionally | everything pre-certified; documentation lookup for agents |
-| `ghcr.io/kestrelinstitute/kestrel-allcerts-java` | everything in `acl2-allcerts`, plus the Axe JVM examples, plus a JDK and the Java class library the Axe JVM tools read | amd64, arm64 | 6 GB | **`testing-kestrel`** branch (Kestrel's development branch, synced with master roughly daily); rebuilt nightly when the branch has changed | everything pre-certified on either platform, and the Axe JVM tools (Formal Unit Tester, JVM lifter) ready to use |
+| `ghcr.io/kestrelinstitute/acl2-allcerts` | the full `make regression` suite, plus STP and Z3, plus the xdoc agent corpus | amd64, arm64 | 6 GB | master at build time; rebuilt occasionally | everything pre-certified; documentation lookup for agents |
+| `ghcr.io/kestrelinstitute/kestrel-allcerts-java` | everything in `acl2-allcerts`, plus the Axe JVM examples, plus a JDK and the Java class library the Axe JVM tools read | amd64, arm64 | 6 GB | **`testing-kestrel`** branch (Kestrel's development branch, synced with master roughly daily); rebuilt nightly when the branch has changed | everything pre-certified, and the Axe JVM tools (Formal Unit Tester, JVM lifter) ready to use |
 
 Download sizes are compressed; the images take roughly three times that
 on disk (tens of GB for the allcerts images).  Current sizes are shown on
@@ -29,11 +29,11 @@ Tags" below).
 `acl2-kcerts-nightly` (usually the freshest, though while its nightly
 builds are paused, compare its tag with `acl2-kcerts`'s); on Apple
 Silicon, take `acl2-kcerts`
-(native arm64 — the amd64-only images run under emulation, slowly).  If
+(native arm64 — the amd64-only nightly runs under emulation, slowly).  If
 you want every book certified, the documentation corpus, or the Axe JVM
-tools, take `kestrel-allcerts-java` (either platform, but note it tracks
-Kestrel's development branch rather than master), or on amd64
-`acl2-allcerts` (master, no Java).  If you want the smallest download and
+tools, take `kestrel-allcerts-java` (note it tracks Kestrel's development
+branch rather than master) or `acl2-allcerts` (master, no Java); both are
+built for amd64 and arm64.  If you want the smallest download and
 will certify books yourself, take `acl2`.
 
 ## Quick Start
@@ -107,12 +107,12 @@ Notes:
 - **Size**: these images are large (certificates plus compiled books for
   their whole book set; tens of GB on disk for the allcerts images).  Make
   sure Docker has enough disk before pulling.
-- **Platform**: `acl2-kcerts` and `kestrel-allcerts-java` are
-  multi-platform (linux/amd64 and linux/arm64, each built natively), so
-  Docker pulls the right one for your machine.  `acl2-allcerts` and
-  `acl2-kcerts-nightly` are linux/amd64 only; they run on Apple Silicon via
-  emulation, but slowly — on arm64 machines prefer the kcerts, Java, or
-  lean image.
+- **Platform**: `acl2-kcerts`, `acl2-allcerts` and `kestrel-allcerts-java`
+  are multi-platform (linux/amd64 and linux/arm64, each built natively), so
+  Docker pulls the right one for your machine.  (`acl2-allcerts` tags
+  before `master-da6fad4` are linux/amd64 only.)  `acl2-kcerts-nightly` is
+  linux/amd64 only; it runs on Apple Silicon via emulation, but slowly — on
+  arm64 machines prefer one of the other images.
 - **Nightly vs. kcerts**: the two contain the same certified book set;
   choose by freshness and platform (see "Which Image?").  The nightly
   skips nights when ACL2 master has not changed, so its `latest` is the
@@ -185,10 +185,8 @@ Notes:
 ## The Java Image (`kestrel-allcerts-java`)
 
 `kestrel-allcerts-java` is an allcerts image with the extras that the Axe
-JVM tools need.  It differs from `acl2-allcerts` in four ways:
+JVM tools need.  It differs from `acl2-allcerts` in three ways:
 
-- **Platform**: linux/amd64 and linux/arm64 (each built natively; the
-  arm64 image on Apple Silicon), where `acl2-allcerts` is amd64 only.
 - **ACL2 branch**: built from `testing-kestrel`, Kestrel's development
   branch, which is synced with master roughly daily.  Inside the image the
   checkout is on that branch, with upstream tracking (see "Updating ACL2"
@@ -744,9 +742,10 @@ The four packages built from ACL2 master use the same tagging scheme:
 | `master-abc1234` | Built from master at commit abc1234 | On `master` branch, see "Updating ACL2" section |
 | `commit-abc1234` | Built from specific commit abc1234 | Detached HEAD, see "Updating ACL2" section |
 
-Two packages carry extra tags you can ignore: `acl2-kcerts` has
-per-architecture tags (`master-abc1234-amd64`, `master-abc1234-arm64`),
-the carriers of its multi-platform manifest; `acl2-kcerts-nightly` has
+Three packages carry extra tags you can ignore: `acl2-kcerts` and
+`acl2-allcerts` have per-architecture tags (`master-abc1234-amd64`,
+`master-abc1234-arm64`), the carriers of their multi-platform manifests;
+`acl2-kcerts-nightly` has
 `ckpt-*` tags, internal checkpoints of in-progress builds.  The nightly
 has no `commit-*` tags, since it always builds master.
 

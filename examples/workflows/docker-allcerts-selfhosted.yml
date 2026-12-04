@@ -13,46 +13,88 @@
 #     RUNNER-SETUP-*.md guides in examples/
 #   - change the registry organization in the image names
 #     (ghcr.io/kestrelinstitute/...) to your own
+#   - set PUBLIC_REPO to the repository that holds the Dockerfile: this
+#     workflow checks that repository out, so it can run from a separate
+#     CI repository
+#   - for the publish-corpus job, create a PUBLIC_REPO_RELEASE_TOKEN
+#     secret: a fine-grained token with Contents read and write on
+#     PUBLIC_REPO (a workflow's own token cannot write to another
+#     repository), or remove that job
+#   - run it from a PRIVATE repository: its run logs and its
+#     build-information artifacts describe the self-hosted runners
 # ============================================================================
 
-# Build ACL2 allcerts Docker Image (linux/amd64, self-hosted)
+# Build ACL2 allcerts Docker Image (Multi-Platform, self-hosted)
 #
-# This workflow builds the 'allcerts' target of the Dockerfile on a
-# self-hosted Ubuntu runner:
+# This workflow builds the 'allcerts' target of the Dockerfile, for
+# linux/amd64 and linux/arm64:
 #   - SBCL + ACL2 (same as the lean multi-platform image)
 #   - STP (for Axe) and Z3 (for Smtlink)
 #   - all books of the standard "make regression" suite certified
 #   - certification artifacts not needed by include-book removed
+#   - the xdoc agent corpus
 #
-# The image is pushed to ghcr.io/kestrelinstitute/acl2-allcerts.
+# Both platforms are built on self-hosted runners, at the same time (a full
+# regression does not fit GitHub-hosted runners, and GitHub's arm64 runners
+# lack the floating-point traps ACL2 needs):
+#   - linux/amd64 on the self-hosted Ubuntu x86-64 runner
+#     (see RUNNER-SETUP-UBUNTU-AMD64.md; labels: self-hosted, Linux, X64)
+#   - linux/arm64 on the self-hosted Apple Silicon Mac runner
+#     (see RUNNER-SETUP-MACOS-ARM64.md; labels: self-hosted, macOS, ARM64)
+#     Give Docker Desktop most of the Mac's memory, and if that is less than
+#     about 4 GB per CPU Docker Desktop has, set a modest cert_jobs.  A
+#     runner runs one job at a time, so an arm64 job dispatched while the
+#     Mac is busy with another workflow waits for it.
 #
-# Because the 'allcerts' Dockerfile stage builds on the 'kcerts' stage, this
-# workflow ALSO pushes the intermediate linux/amd64 kcerts image, as
-# ghcr.io/kestrelinstitute/acl2-kcerts:<tag>-amd64 (the arch-suffixed tag
-# that the kcerts workflow's manifest is assembled from).  It is pushed
+# Each platform is pushed to ghcr.io/kestrelinstitute/acl2-allcerts under an
+# architecture-suffixed tag (e.g. master-abc1234-amd64 and
+# master-abc1234-arm64), and the two are then combined into a multi-platform
+# manifest under the usual tags (master-abc1234, and latest for a default
+# master build).
+#
+# Because the 'allcerts' Dockerfile stage builds on the 'kcerts' stage, each
+# build job ALSO pushes the intermediate kcerts image for its platform, as
+# ghcr.io/kestrelinstitute/acl2-kcerts:<tag>-<arch> (the arch-suffixed tags
+# that the kcerts workflow's manifest is assembled from).  They are pushed
 # BEFORE the full regression runs, so even a regression failure in a
-# non-kestrel book leaves a usable kcerts amd64 image behind.  Note that
-# multi-platform kcerts manifest tags (master-abc1234, latest) are only
-# created by docker-kcerts-selfhosted.yml, which also needs the macOS ARM64
-# runner; run it after this workflow for the same commit and its amd64 half
-# comes straight from this runner's Docker cache.
+# non-kestrel book leaves usable kcerts images behind.  The multi-platform
+# kcerts manifest tags (master-abc1234, latest) are only created by
+# docker-kcerts-selfhosted.yml; run it after this workflow for the same
+# commit and both of its build jobs come straight from the runners' Docker
+# caches.
 #
-# Runner requirements (see RUNNER-SETUP-UBUNTU-AMD64.md):
-#   - x86-64 machine running Ubuntu 22.04 (or later) with Docker Engine
-#   - lots of RAM (32+ GB recommended) and disk (200+ GB free recommended)
-#   - registered with the default labels: self-hosted, Linux, X64
+# BUILD INFORMATION: each build job saves an artifact of this run named
+# acl2-allcerts-build-info-<tag>-<arch> (e.g.
+# acl2-allcerts-build-info-master-abc1234-amd64), holding the image's
+# /root/acl2-build-info directory (cert-times.lsp: each book's certification
+# start and elapsed times; Makefile-*.lsp: the dependency information;
+# cert-runs.txt; see certify-books-and-clean in the Dockerfile) and a
+# build-info.txt describing the build, the image's tools, and the runner.
+# The runner description is why it is a run artifact and not part of the
+# public image; artifacts are only as private as the repository that runs
+# the workflow.
 #
-# The build is STRICT: if any book fails to certify, the build fails and no
-# image is pushed.  The regression runs with make -k, so all failures are
-# reported in one run; failed books are listed at the end of the build log.
+# The build is STRICT: if any book fails to certify, that platform's build
+# fails, and no manifest is pushed and no corpus is published.  The
+# regression runs with make -k, so all failures are reported in one run;
+# failed books are listed at the end of the build log.
 #
 # Note: images built on self-hosted runners do not get SLSA attestation.
 
-name: Build ACL2 allcerts Docker (amd64, self-hosted)
+# We run this workflow from a private CI repository, so that run logs,
+# artifacts and runner details are not public.  It checks out the public
+# repository that holds the Dockerfile (PUBLIC_REPO) at the ref given by
+# the docker_ref input and builds from that.
+
+name: Build ACL2 allcerts Docker (Multi-Platform, self-hosted)
 
 on:
   workflow_dispatch:
     inputs:
+      docker_ref:
+        description: 'Ref/commit of the public acl2-docker repo to build from (branch, tag or SHA)'
+        required: false
+        default: 'main'
       acl2_ref:
         description: 'ACL2 ref/commit to build (usually left blank, meaning latest master)'
         required: false
@@ -62,7 +104,7 @@ on:
         required: false
         default: ''
       cert_jobs:
-        description: 'Parallel certification jobs (blank = all cores on the runner)'
+        description: 'Parallel certification jobs (blank = all cores on each runner)'
         required: false
         default: ''
       push_to_registry:
@@ -71,19 +113,23 @@ on:
         default: true
 
 env:
+  PUBLIC_REPO: KestrelInstitute/acl2-docker
+  # Never upload the .dockerbuild build record; it names runner paths.
+  DOCKER_BUILD_RECORD_UPLOAD: 'false'
   REGISTRY: ghcr.io
   IMAGE_NAME: kestrelinstitute/acl2-allcerts
   KCERTS_IMAGE_NAME: kestrelinstitute/acl2-kcerts
 
 permissions:
-  # contents: write is needed by the publish-corpus job to upload the xdoc
-  # agent corpus as a release asset; everything else only reads contents.
-  contents: write
+  # Nothing writes to this repository.  (The publish-corpus job uploads to
+  # the public repository's release with its own token,
+  # PUBLIC_REPO_RELEASE_TOKEN, not with this workflow's GITHUB_TOKEN.)
+  contents: read
   packages: write
 
 jobs:
   # ==========================================================================
-  # Job 1: Resolve ACL2 commit hash
+  # Job 1: Resolve the ACL2 and acl2-docker commits
   # ==========================================================================
   resolve-commit:
     runs-on: ubuntu-latest
@@ -92,9 +138,13 @@ jobs:
       acl2_commit_short: ${{ steps.resolve.outputs.commit_short }}
       build_type: ${{ steps.resolve.outputs.build_type }}
       image_tag: ${{ steps.resolve.outputs.image_tag }}
+      docker_ref: ${{ steps.resolve.outputs.docker_ref }}
+      docker_commit: ${{ steps.resolve.outputs.docker_commit }}
     steps:
-      - name: Resolve ACL2 commit hash
+      - name: Resolve ACL2 and acl2-docker commits
         id: resolve
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           REF="${{ inputs.acl2_ref }}"
           if [ -z "$REF" ] || [ "$REF" = "master" ]; then
@@ -105,12 +155,32 @@ jobs:
           fi
           echo "Resolving ref: ${REF} (build_type: ${BUILD_TYPE})"
 
-          RESPONSE=$(curl -sL "https://api.github.com/repos/acl2/acl2/commits/${REF}")
-          COMMIT=$(echo "$RESPONSE" | jq -r '.sha')
+          # Branches and tags are resolved with git ls-remote, which is not
+          # subject to the REST API's rate limit.  (Anonymous API calls share
+          # a 60-per-hour limit with every other runner behind the same IP,
+          # which has made this step fail as an unauthenticated curl.)  Only
+          # an abbreviated commit needs the API, and that call is authenticated.
+          ACL2_REPO="https://github.com/acl2/acl2.git"
+          COMMIT=""
+          if echo "$REF" | grep -qE '^[0-9a-f]{40}$'; then
+            COMMIT="$REF"
+          elif echo "$REF" | grep -qE '^[0-9a-f]{7,39}$'; then
+            RESPONSE=$(curl -sL -H "Authorization: Bearer ${GH_TOKEN}" \
+                            -H "Accept: application/vnd.github+json" \
+                            "https://api.github.com/repos/acl2/acl2/commits/${REF}")
+            COMMIT=$(echo "$RESPONSE" | jq -r '.sha // empty')
+            [ -z "$COMMIT" ] && echo "API response: $RESPONSE"
+          else
+            REFS=$(git ls-remote "$ACL2_REPO" "refs/heads/${REF}" "refs/tags/${REF}" "refs/tags/${REF}^{}")
+            # prefer a branch; for an annotated tag, the peeled (^{}) line is the commit
+            for pattern in "refs/heads/${REF}" "refs/tags/${REF}^{}" "refs/tags/${REF}"; do
+              COMMIT=$(echo "$REFS" | awk -v p="$pattern" '$2 == p { print $1; exit }')
+              [ -n "$COMMIT" ] && break
+            done
+          fi
 
-          if [ "$COMMIT" = "null" ] || [ -z "$COMMIT" ]; then
-            echo "Failed to resolve ref: ${REF}"
-            echo "API response: $RESPONSE"
+          if [ -z "$COMMIT" ]; then
+            echo "::error::Failed to resolve ACL2 ref '${REF}' (not a branch, tag or commit of acl2/acl2?)"
             exit 1
           fi
 
@@ -123,31 +193,55 @@ jobs:
           echo "image_tag=${IMAGE_TAG}" >> $GITHUB_OUTPUT
           echo "Resolved ${REF} to ${COMMIT} (tag: ${IMAGE_TAG})"
 
+          # The acl2-docker commit to build from, resolved once here so that
+          # both build jobs check out the same commit (even if docker_ref
+          # moves while they wait for their runners), and so that it can be
+          # recorded: on a runner without git (e.g. a Mac without the Xcode
+          # command line tools), the checkout is a REST API download without
+          # git metadata.
+          DOCKER_REF="${{ inputs.docker_ref }}"
+          [ -z "$DOCKER_REF" ] && DOCKER_REF="main"
+          DOCKER_COMMIT=$(curl -sL -H "Authorization: Bearer ${GH_TOKEN}" \
+                               -H "Accept: application/vnd.github+json" \
+                               "https://api.github.com/repos/${PUBLIC_REPO}/commits/${DOCKER_REF}" \
+                          | jq -r '.sha // empty')
+          if [ -z "$DOCKER_COMMIT" ]; then
+            echo "::error::Failed to resolve acl2-docker ref '${DOCKER_REF}' (not a branch, tag or commit of ${PUBLIC_REPO}?)"
+            exit 1
+          fi
+          echo "docker_ref=${DOCKER_REF}" >> $GITHUB_OUTPUT
+          echo "docker_commit=${DOCKER_COMMIT}" >> $GITHUB_OUTPUT
+          echo "Building from ${PUBLIC_REPO} ${DOCKER_REF} = ${DOCKER_COMMIT}"
+
   # ==========================================================================
-  # Job 2: Build (and optionally push) the allcerts image
+  # Job 2: Build the amd64 images (self-hosted Ubuntu x86-64 runner)
   # ==========================================================================
-  build-allcerts:
+  build-allcerts-amd64:
     needs: resolve-commit
-    # Default labels of a self-hosted Ubuntu x86-64 runner.
-    # (The macOS ARM64 runner for the multi-platform workflow has different
-    # labels, so there is no risk of the wrong runner picking this up.)
+    # Default labels of a self-hosted Ubuntu x86-64 runner.  (The macOS ARM64
+    # runner has different labels, so the wrong runner cannot pick this up.)
     runs-on: [self-hosted, Linux, X64]
     # A full regression takes on the order of an hour on a large server, but
     # allow much longer for smaller machines and cold Docker caches.
     timeout-minutes: 2880
-    outputs:
-      digest: ${{ steps.build.outputs.digest }}
-      tags: ${{ steps.tags.outputs.tags }}
     steps:
       - name: Checkout workflow repository
         uses: actions/checkout@v7
+        with:
+          repository: ${{ env.PUBLIC_REPO }}
+          ref: ${{ needs.resolve-commit.outputs.docker_commit }}
 
       # Use the 'docker' driver: layers are cached in the runner's Docker
-      # daemon across builds (the SBCL and STP stages rarely change), and the
-      # multi-GB allcerts layers are not exported to a separate cache.
-      # Run "docker system prune" on the runner occasionally (see
-      # RUNNER-SETUP-UBUNTU-AMD64.md).
+      # daemon across builds (the SBCL and STP stages rarely change), the
+      # multi-GB allcerts layers are not exported to a separate cache, and
+      # the images built below stay in the daemon for the push steps.  Run
+      # "docker system prune" on the runner occasionally (see
+      # RUNNER-SETUP-UBUNTU-AMD64.md).  This is the first step that talks to
+      # the daemon and normally takes seconds; the timeout fails the job
+      # promptly if the daemon is hung, instead of holding the runner until
+      # the job's own timeout.
       - name: Set up Docker Buildx
+        timeout-minutes: 10
         uses: docker/setup-buildx-action@v4
         with:
           driver: docker
@@ -159,29 +253,12 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Compute image tags
-        id: tags
-        run: |
-          TAGS="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ needs.resolve-commit.outputs.image_tag }}"
-
-          # Add additional tag if specified
-          if [ -n "${{ inputs.additional_tag }}" ]; then
-            TAGS="$TAGS,${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ inputs.additional_tag }}"
-          # Auto-add "latest" for default master builds (empty ref and empty additional_tag)
-          elif [ -z "${{ inputs.acl2_ref }}" ]; then
-            TAGS="$TAGS,${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest"
-            echo "Auto-adding 'latest' tag for default master build"
-          fi
-
-          echo "tags=${TAGS}" >> $GITHUB_OUTPUT
-          echo "Tags: ${TAGS}"
-
-      # Build and push the intermediate kcerts image first.  The allcerts
-      # stage is built FROM the kcerts stage, so this costs nothing extra:
-      # the allcerts build below reuses these layers from the Docker cache.
-      # Doing it first means a kcerts amd64 image is pushed even if the full
+      # The intermediate kcerts image first.  The allcerts stage is built
+      # FROM the kcerts stage, so this costs nothing extra: the allcerts
+      # build below reuses these layers from the Docker cache.  Building and
+      # pushing it first means a kcerts image is pushed even if the full
       # regression later fails on a non-kestrel book.
-      - name: Build and push kcerts amd64 image (arch-suffixed tag)
+      - name: Build kcerts amd64 image (arch-suffixed tag)
         uses: docker/build-push-action@v7
         with:
           # keep pushes as plain manifests (v6+ defaults provenance on for pushes)
@@ -190,7 +267,8 @@ jobs:
           file: ./Dockerfile
           target: kcerts
           platforms: linux/amd64
-          push: ${{ inputs.push_to_registry }}
+          load: true
+          push: false
           tags: ${{ env.REGISTRY }}/${{ env.KCERTS_IMAGE_NAME }}:${{ needs.resolve-commit.outputs.image_tag }}-amd64
           build-args: |
             ACL2_COMMIT=${{ needs.resolve-commit.outputs.acl2_commit }}
@@ -201,7 +279,27 @@ jobs:
             org.opencontainers.image.source=https://github.com/acl2/acl2
             org.opencontainers.image.description=ACL2 ${{ needs.resolve-commit.outputs.image_tag }} on SBCL, kestrel/top books certified, with STP and Z3
 
-      - name: Build and push allcerts image
+      # Pushes are separate from the builds so that a failed push can be
+      # retried: ghcr.io occasionally rejects a push after all its layers
+      # have been uploaded ("unknown blob").  Pushing again skips the layers
+      # already in the registry.
+      - name: Push kcerts amd64 image
+        if: ${{ inputs.push_to_registry }}
+        env:
+          IMAGE_REF: ${{ env.REGISTRY }}/${{ env.KCERTS_IMAGE_NAME }}:${{ needs.resolve-commit.outputs.image_tag }}-amd64
+        run: |
+          for attempt in 1 2 3; do
+            if docker push "${IMAGE_REF}"; then
+              break
+            elif [ "${attempt}" = 3 ]; then
+              echo "::error::docker push failed 3 times"
+              exit 1
+            fi
+            echo "::warning::docker push failed (attempt ${attempt}); retrying in 60 seconds"
+            sleep 60
+          done
+
+      - name: Build allcerts amd64 image (arch-suffixed tag)
         id: build
         uses: docker/build-push-action@v7
         with:
@@ -211,8 +309,9 @@ jobs:
           file: ./Dockerfile
           target: allcerts
           platforms: linux/amd64
-          push: ${{ inputs.push_to_registry }}
-          tags: ${{ steps.tags.outputs.tags }}
+          load: true
+          push: false
+          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ needs.resolve-commit.outputs.image_tag }}-amd64
           build-args: |
             ACL2_COMMIT=${{ needs.resolve-commit.outputs.acl2_commit }}
             ACL2_BUILD_TYPE=${{ needs.resolve-commit.outputs.build_type }}
@@ -222,22 +321,393 @@ jobs:
             org.opencontainers.image.source=https://github.com/acl2/acl2
             org.opencontainers.image.description=ACL2 ${{ needs.resolve-commit.outputs.image_tag }} on SBCL, all regression books certified, with STP and Z3
 
-      - name: Report certification failure
+      # Pushed separately for the same reason as the kcerts image.  The
+      # pushed digest, for the build information, is read back from the
+      # registry.
+      - name: Push allcerts amd64 image
+        id: push
+        if: ${{ inputs.push_to_registry }}
+        env:
+          IMAGE_REF: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ needs.resolve-commit.outputs.image_tag }}-amd64
+        run: |
+          for attempt in 1 2 3; do
+            if docker push "${IMAGE_REF}"; then
+              break
+            elif [ "${attempt}" = 3 ]; then
+              echo "::error::docker push failed 3 times"
+              exit 1
+            fi
+            echo "::warning::docker push failed (attempt ${attempt}); retrying in 60 seconds"
+            sleep 60
+          done
+          digest=$(docker buildx imagetools inspect "${IMAGE_REF}" | awk '/^Digest:/ { print $2; exit }')
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+
+      # Copy the build information the image records (/root/acl2-build-info:
+      # certification times, dependency files, the certification runs; see
+      # certify-books-and-clean in the Dockerfile) out of the image just
+      # built, add a description of the build and of the runner, and keep it
+      # all as an artifact of this run.  (The runner details are why the
+      # repository running this should be private: its artifacts are only as
+      # private as it is.)  A problem here must not stop the image from
+      # being published, hence continue-on-error.
+      - name: Collect build information
+        id: info
+        continue-on-error: true
+        env:
+          ARCH: amd64
+          IMAGE_ID: ${{ steps.build.outputs.imageid }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+          IMAGE_REF: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ needs.resolve-commit.outputs.image_tag }}-amd64
+        run: |
+          set -eu
+          dir="${RUNNER_TEMP}/build-info"
+          rm -rf "${dir}" && mkdir -p "${dir}"
+          cid=$(docker create "${IMAGE_ID}")
+          docker cp "${cid}:/root/acl2-build-info/." "${dir}/"
+          docker rm "${cid}" > /dev/null
+          {
+            echo "Image:          ${IMAGE_REF}"
+            echo "Image ID:       ${IMAGE_ID}"
+            echo "Pushed digest:  ${DIGEST:-(not pushed)}"
+            echo "Platform:       linux/${ARCH}"
+            echo "ACL2:           ${{ needs.resolve-commit.outputs.acl2_commit }} (${{ needs.resolve-commit.outputs.build_type }})"
+            echo "acl2-docker:    ${{ needs.resolve-commit.outputs.docker_commit }} (${{ env.PUBLIC_REPO }}, ref ${{ needs.resolve-commit.outputs.docker_ref }})"
+            echo "Cert jobs:      ${{ inputs.cert_jobs || 'all cores' }}"
+            echo "Workflow run:   ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID} (attempt ${GITHUB_RUN_ATTEMPT}, ${{ github.event_name }})"
+            echo "Runner:         ${RUNNER_NAME} (${RUNNER_OS}, ${RUNNER_ARCH})"
+            echo "Host:           $(uname -srm)"
+            case "$(uname -s)" in
+              Darwin)
+                echo "Host OS:        $(sw_vers -productName) $(sw_vers -productVersion) ($(sw_vers -buildVersion))"
+                echo "Host CPU:       $(sysctl -n machdep.cpu.brand_string), $(sysctl -n hw.ncpu) cores"
+                echo "Host memory:    $(( $(sysctl -n hw.memsize) / 1073741824 )) GiB" ;;
+              Linux)
+                echo "Host OS:        $(. /etc/os-release && echo "${PRETTY_NAME}")"
+                echo "Host CPU:       $(lscpu | sed -n 's/^Model name: *//p' | head -1 | grep . || echo unknown), $(nproc) cores"
+                echo "Host memory:    $(awk '/MemTotal/ { printf "%d GiB", $2 / 1048576 }' /proc/meminfo)" ;;
+            esac
+            echo "Docker:         $(docker info --format '{{.ServerVersion}} on {{.OperatingSystem}}, kernel {{.KernelVersion}}, {{.NCPU}} CPUs, {{.MemTotal}} bytes')"
+            echo
+            echo "In the image:"
+            docker run --rm "${IMAGE_ID}" bash -c '
+              . /etc/os-release
+              echo "  OS:           ${PRETTY_NAME}"
+              echo "  ACL2:         $(git -C "${ACL2_ROOT}" log -1 --format="%H %cd")"
+              echo "  SBCL:         $(sbcl --version)"
+              echo "  STP:          $(stp --version | head -1)$(stp --version | grep -q -- -DUSE_CRYPTOMINISAT && echo ", with CryptoMiniSat")"
+              echo "  Z3:           $(z3 --version)"'
+          } > "${dir}/build-info.txt"
+          cat "${dir}/build-info.txt"
+          echo "artifact=${IMAGE_NAME##*/}-build-info-${{ needs.resolve-commit.outputs.image_tag }}-${ARCH}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload build information
+        if: ${{ steps.info.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.info.outputs.artifact }}
+          path: ${{ runner.temp }}/build-info
+          if-no-files-found: error
+
+      - name: Report failure
         if: failure()
         run: |
-          echo "## allcerts Build FAILED" >> $GITHUB_STEP_SUMMARY
+          echo "## allcerts amd64 Build FAILED" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
-          echo "The build is strict: no allcerts image was pushed.  (If the" >> $GITHUB_STEP_SUMMARY
-          echo "'kcerts amd64' step succeeded before the failure, that image" >> $GITHUB_STEP_SUMMARY
-          echo "WAS pushed and is usable.)" >> $GITHUB_STEP_SUMMARY
+          echo "The build is strict: no manifest will be pushed.  (If the" >> $GITHUB_STEP_SUMMARY
+          echo "'Push kcerts amd64 image' step succeeded before the failure," >> $GITHUB_STEP_SUMMARY
+          echo "that image WAS pushed and is usable.)" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "If the failure was during book certification, the end of the" >> $GITHUB_STEP_SUMMARY
-          echo "'Build and push allcerts image' step log lists the books that" >> $GITHUB_STEP_SUMMARY
-          echo "failed (under 'REGRESSION FAILED').  Details for each failed book" >> $GITHUB_STEP_SUMMARY
-          echo "appear earlier in the log; search for 'CERTIFICATION FAILED'." >> $GITHUB_STEP_SUMMARY
+          echo "failed build step's log lists the books that failed (under" >> $GITHUB_STEP_SUMMARY
+          echo "'CERTIFICATION FAILED'); details for each appear earlier in" >> $GITHUB_STEP_SUMMARY
+          echo "the log." >> $GITHUB_STEP_SUMMARY
 
   # ==========================================================================
-  # Job 3: Publish the xdoc agent corpus as a release asset
+  # Job 3: Build the arm64 images (self-hosted Apple Silicon runner)
+  # ==========================================================================
+  build-allcerts-arm64:
+    needs: resolve-commit
+    runs-on: [self-hosted, macOS, ARM64]
+    # A full regression; allow for a cold Docker cache.
+    timeout-minutes: 2880
+    steps:
+      - name: Checkout workflow repository
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ env.PUBLIC_REPO }}
+          ref: ${{ needs.resolve-commit.outputs.docker_commit }}
+
+      # Docker Desktop stores registry logins in the macOS keychain (the
+      # "desktop"/"osxkeychain" credential helper in ~/.docker/config.json).
+      # A runner that is not in an interactive session cannot use the
+      # keychain ("User interaction is not allowed. (-25308)"), so give this
+      # job its own Docker config directory in which the login below lands
+      # in config.json (under RUNNER_TEMP; removed by the login action's
+      # logout at the end of the job) and never touches the keychain.  The
+      # current context and the CLI plugins are linked in so the CLI still
+      # talks to Docker Desktop exactly as before.
+      #
+      # An empty config is NOT enough: on macOS the docker CLI silently picks
+      # the osxkeychain helper whenever a config has no credsStore, no
+      # credHelpers and no auths entry at all (docker/cli, LoadDefaultConfigFile
+      # -> DetectDefaultStore), and Docker Desktop puts that helper on PATH.
+      # A placeholder auths entry for an unusable host makes the CLI use its
+      # plain file store instead; it is never consulted for a real registry.
+      - name: Use a job-local Docker config (no keychain)
+        run: |
+          set -eu
+          cfg="${RUNNER_TEMP}/docker-config"
+          rm -rf "${cfg}" && mkdir -p "${cfg}/cli-plugins"
+          ctx="$(docker context show)"
+          printf '{ "currentContext": "%s", "auths": { "job-local-placeholder.invalid": {} } }\n' "${ctx}" \
+            > "${cfg}/config.json"
+          [ -d "${HOME}/.docker/contexts" ] && ln -s "${HOME}/.docker/contexts" "${cfg}/contexts"
+          for p in "${HOME}"/.docker/cli-plugins/*; do
+            [ -e "${p}" ] && ln -s "${p}" "${cfg}/cli-plugins/"
+          done
+          echo "DOCKER_CONFIG=${cfg}" >> "$GITHUB_ENV"
+          echo "Docker config for this job: ${cfg} (context ${ctx})"
+
+      # 'docker' driver: layers are cached in Docker Desktop's daemon across
+      # builds (the SBCL and STP stages rarely change), and the images built
+      # below stay in the daemon for the push steps.  This is the first step
+      # that talks to the daemon and normally takes seconds; the timeout
+      # fails the job promptly if Docker Desktop is hung, instead of holding
+      # the runner until the job's own timeout.
+      - name: Set up Docker Buildx
+        timeout-minutes: 10
+        uses: docker/setup-buildx-action@v4
+        with:
+          driver: docker
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check that the login went to the job-local config, not the keychain
+        run: |
+          if grep -q '"ghcr.io"' "${DOCKER_CONFIG}/config.json"; then
+            echo "ghcr.io credentials are in ${DOCKER_CONFIG}/config.json."
+          else
+            echo "::error::The ghcr.io login did not land in ${DOCKER_CONFIG}/config.json;" \
+                 "the docker CLI is still using a credential helper."
+            exit 1
+          fi
+
+      # The intermediate kcerts image first (see the amd64 job).
+      - name: Build kcerts arm64 image (arch-suffixed tag)
+        uses: docker/build-push-action@v7
+        with:
+          # keep pushes as plain manifests (v6+ defaults provenance on for pushes)
+          provenance: false
+          context: .
+          file: ./Dockerfile
+          target: kcerts
+          platforms: linux/arm64
+          load: true
+          push: false
+          tags: ${{ env.REGISTRY }}/${{ env.KCERTS_IMAGE_NAME }}:${{ needs.resolve-commit.outputs.image_tag }}-arm64
+          build-args: |
+            ACL2_COMMIT=${{ needs.resolve-commit.outputs.acl2_commit }}
+            ACL2_BUILD_TYPE=${{ needs.resolve-commit.outputs.build_type }}
+            CERT_JOBS=${{ inputs.cert_jobs }}
+          labels: |
+            org.opencontainers.image.revision=${{ needs.resolve-commit.outputs.acl2_commit }}
+            org.opencontainers.image.source=https://github.com/acl2/acl2
+            org.opencontainers.image.description=ACL2 ${{ needs.resolve-commit.outputs.image_tag }} on SBCL, kestrel/top books certified, with STP and Z3
+
+      # Pushed separately from the build so that a failed push can be retried
+      # (see the amd64 job).  The push uses the job-local Docker config.
+      - name: Push kcerts arm64 image
+        if: ${{ inputs.push_to_registry }}
+        env:
+          IMAGE_REF: ${{ env.REGISTRY }}/${{ env.KCERTS_IMAGE_NAME }}:${{ needs.resolve-commit.outputs.image_tag }}-arm64
+        run: |
+          for attempt in 1 2 3; do
+            if docker push "${IMAGE_REF}"; then
+              break
+            elif [ "${attempt}" = 3 ]; then
+              echo "::error::docker push failed 3 times"
+              exit 1
+            fi
+            echo "::warning::docker push failed (attempt ${attempt}); retrying in 60 seconds"
+            sleep 60
+          done
+
+      - name: Build allcerts arm64 image (arch-suffixed tag)
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          # keep pushes as plain manifests (v6+ defaults provenance on for pushes)
+          provenance: false
+          context: .
+          file: ./Dockerfile
+          target: allcerts
+          platforms: linux/arm64
+          load: true
+          push: false
+          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ needs.resolve-commit.outputs.image_tag }}-arm64
+          build-args: |
+            ACL2_COMMIT=${{ needs.resolve-commit.outputs.acl2_commit }}
+            ACL2_BUILD_TYPE=${{ needs.resolve-commit.outputs.build_type }}
+            CERT_JOBS=${{ inputs.cert_jobs }}
+          labels: |
+            org.opencontainers.image.revision=${{ needs.resolve-commit.outputs.acl2_commit }}
+            org.opencontainers.image.source=https://github.com/acl2/acl2
+            org.opencontainers.image.description=ACL2 ${{ needs.resolve-commit.outputs.image_tag }} on SBCL, all regression books certified, with STP and Z3
+
+      - name: Push allcerts arm64 image
+        id: push
+        if: ${{ inputs.push_to_registry }}
+        env:
+          IMAGE_REF: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ needs.resolve-commit.outputs.image_tag }}-arm64
+        run: |
+          for attempt in 1 2 3; do
+            if docker push "${IMAGE_REF}"; then
+              break
+            elif [ "${attempt}" = 3 ]; then
+              echo "::error::docker push failed 3 times"
+              exit 1
+            fi
+            echo "::warning::docker push failed (attempt ${attempt}); retrying in 60 seconds"
+            sleep 60
+          done
+          digest=$(docker buildx imagetools inspect "${IMAGE_REF}" | awk '/^Digest:/ { print $2; exit }')
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+
+      # As in the amd64 job.
+      - name: Collect build information
+        id: info
+        continue-on-error: true
+        env:
+          ARCH: arm64
+          IMAGE_ID: ${{ steps.build.outputs.imageid }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+          IMAGE_REF: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ needs.resolve-commit.outputs.image_tag }}-arm64
+        run: |
+          set -eu
+          dir="${RUNNER_TEMP}/build-info"
+          rm -rf "${dir}" && mkdir -p "${dir}"
+          cid=$(docker create "${IMAGE_ID}")
+          docker cp "${cid}:/root/acl2-build-info/." "${dir}/"
+          docker rm "${cid}" > /dev/null
+          {
+            echo "Image:          ${IMAGE_REF}"
+            echo "Image ID:       ${IMAGE_ID}"
+            echo "Pushed digest:  ${DIGEST:-(not pushed)}"
+            echo "Platform:       linux/${ARCH}"
+            echo "ACL2:           ${{ needs.resolve-commit.outputs.acl2_commit }} (${{ needs.resolve-commit.outputs.build_type }})"
+            echo "acl2-docker:    ${{ needs.resolve-commit.outputs.docker_commit }} (${{ env.PUBLIC_REPO }}, ref ${{ needs.resolve-commit.outputs.docker_ref }})"
+            echo "Cert jobs:      ${{ inputs.cert_jobs || 'all cores' }}"
+            echo "Workflow run:   ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID} (attempt ${GITHUB_RUN_ATTEMPT}, ${{ github.event_name }})"
+            echo "Runner:         ${RUNNER_NAME} (${RUNNER_OS}, ${RUNNER_ARCH})"
+            echo "Host:           $(uname -srm)"
+            case "$(uname -s)" in
+              Darwin)
+                echo "Host OS:        $(sw_vers -productName) $(sw_vers -productVersion) ($(sw_vers -buildVersion))"
+                echo "Host CPU:       $(sysctl -n machdep.cpu.brand_string), $(sysctl -n hw.ncpu) cores"
+                echo "Host memory:    $(( $(sysctl -n hw.memsize) / 1073741824 )) GiB" ;;
+              Linux)
+                echo "Host OS:        $(. /etc/os-release && echo "${PRETTY_NAME}")"
+                echo "Host CPU:       $(lscpu | sed -n 's/^Model name: *//p' | head -1 | grep . || echo unknown), $(nproc) cores"
+                echo "Host memory:    $(awk '/MemTotal/ { printf "%d GiB", $2 / 1048576 }' /proc/meminfo)" ;;
+            esac
+            echo "Docker:         $(docker info --format '{{.ServerVersion}} on {{.OperatingSystem}}, kernel {{.KernelVersion}}, {{.NCPU}} CPUs, {{.MemTotal}} bytes')"
+            echo
+            echo "In the image:"
+            docker run --rm "${IMAGE_ID}" bash -c '
+              . /etc/os-release
+              echo "  OS:           ${PRETTY_NAME}"
+              echo "  ACL2:         $(git -C "${ACL2_ROOT}" log -1 --format="%H %cd")"
+              echo "  SBCL:         $(sbcl --version)"
+              echo "  STP:          $(stp --version | head -1)$(stp --version | grep -q -- -DUSE_CRYPTOMINISAT && echo ", with CryptoMiniSat")"
+              echo "  Z3:           $(z3 --version)"'
+          } > "${dir}/build-info.txt"
+          cat "${dir}/build-info.txt"
+          echo "artifact=${IMAGE_NAME##*/}-build-info-${{ needs.resolve-commit.outputs.image_tag }}-${ARCH}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload build information
+        if: ${{ steps.info.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.info.outputs.artifact }}
+          path: ${{ runner.temp }}/build-info
+          if-no-files-found: error
+
+      - name: Report failure
+        if: failure()
+        run: |
+          echo "## allcerts arm64 Build FAILED" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "The build is strict: no manifest will be pushed.  (If the" >> $GITHUB_STEP_SUMMARY
+          echo "'Push kcerts arm64 image' step succeeded before the failure," >> $GITHUB_STEP_SUMMARY
+          echo "that image WAS pushed and is usable.)" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "If the failure was during book certification, the end of the" >> $GITHUB_STEP_SUMMARY
+          echo "failed build step's log lists the books that failed (under" >> $GITHUB_STEP_SUMMARY
+          echo "'CERTIFICATION FAILED'); details for each appear earlier in" >> $GITHUB_STEP_SUMMARY
+          echo "the log." >> $GITHUB_STEP_SUMMARY
+
+  # ==========================================================================
+  # Job 4: Create the multi-platform manifest
+  # ==========================================================================
+  create-manifest:
+    needs: [resolve-commit, build-allcerts-amd64, build-allcerts-arm64]
+    runs-on: ubuntu-latest
+    if: ${{ inputs.push_to_registry }}
+    outputs:
+      digest: ${{ steps.manifest.outputs.digest }}
+      tags: ${{ steps.manifest.outputs.tags }}
+    steps:
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create and push multi-platform manifest
+        id: manifest
+        run: |
+          IMAGE="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}"
+          BASE_TAG="${{ needs.resolve-commit.outputs.image_tag }}"
+          TAGS=("${IMAGE}:${BASE_TAG}")
+
+          # Add additional tag if specified
+          if [ -n "${{ inputs.additional_tag }}" ]; then
+            TAGS+=("${IMAGE}:${{ inputs.additional_tag }}")
+          # Auto-add "latest" for default master builds (empty ref and empty additional_tag)
+          elif [ -z "${{ inputs.acl2_ref }}" ]; then
+            TAGS+=("${IMAGE}:latest")
+            echo "Auto-adding 'latest' tag for default master build"
+          fi
+
+          TAG_ARGS=()
+          for t in "${TAGS[@]}"; do TAG_ARGS+=(-t "$t"); done
+
+          # Create the manifest from the two arch-suffixed platform images.
+          # (The -amd64/-arm64 tags remain in the registry; they are just
+          # the per-platform carriers for this manifest.)
+          docker buildx imagetools create "${TAG_ARGS[@]}" \
+            "${IMAGE}:${BASE_TAG}-amd64" \
+            "${IMAGE}:${BASE_TAG}-arm64"
+
+          MANIFEST_DIGEST=$(docker buildx imagetools inspect "${IMAGE}:${BASE_TAG}" --format '{{json .Manifest.Digest}}' | tr -d '"')
+          echo "digest=${MANIFEST_DIGEST}" >> $GITHUB_OUTPUT
+          echo "tags=${TAGS[*]}" >> $GITHUB_OUTPUT
+          echo "Created manifest ${MANIFEST_DIGEST}, tagged: ${TAGS[*]}"
+
+  # ==========================================================================
+  # Job 5: Publish the xdoc agent corpus as a release asset
   # ==========================================================================
   # The allcerts image contains books/doc/agent-corpus (built by
   # tools/xdoc_extract.py from that build's own manual; see tools/DESIGN.md).
@@ -245,14 +715,18 @@ jobs:
   # both under a commit-stamped name (for pinning) and as
   # xdoc-corpus-latest.tar.zst (for easy fetching), so environments that
   # cannot pull the image -- kcerts users, lean-image users, air-gapped eval
-  # harnesses (vendor the tarball) -- still get the corpus.
-  # Runs on a GitHub-hosted runner: it has gh and enough disk for the pull.
+  # harnesses (vendor the tarball) -- still get the corpus.  It runs once the
+  # multi-platform image is published, and pulls it on a GitHub-hosted
+  # runner (which has gh and enough disk for the pull), so it gets the amd64
+  # image; the corpus is the same on both platforms.
   publish-corpus:
-    needs: [resolve-commit, build-allcerts]
+    needs: [resolve-commit, create-manifest]
     runs-on: ubuntu-latest
     if: ${{ inputs.push_to_registry }}
     env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # Fine-grained PAT with Contents: read/write on the public repo only;
+      # GITHUB_TOKEN cannot create releases in another repository.
+      GH_TOKEN: ${{ secrets.PUBLIC_REPO_RELEASE_TOKEN }}
     steps:
       - name: Extract corpus from image and upload release asset
         run: |
@@ -269,11 +743,11 @@ jobs:
           ls -la ./*.tar.zst
 
           # Idempotently ensure the rolling release exists, then upload.
-          gh release view xdoc-corpus -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
-            gh release create xdoc-corpus -R "$GITHUB_REPOSITORY" \
+          gh release view xdoc-corpus -R "$PUBLIC_REPO" >/dev/null 2>&1 || \
+            gh release create xdoc-corpus -R "$PUBLIC_REPO" \
               --latest=false --title "xdoc agent corpus" \
               --notes "Rolling release of the agent-friendly ACL2 documentation corpus, regenerated by each allcerts build.  See tools/DESIGN.md.  Unpack with: tar -xf xdoc-corpus-latest.tar.zst (needs zstd)."
-          gh release upload xdoc-corpus -R "$GITHUB_REPOSITORY" --clobber \
+          gh release upload xdoc-corpus -R "$PUBLIC_REPO" --clobber \
             "$ASSET" xdoc-corpus-latest.tar.zst
 
           echo "## xdoc corpus published" >> $GITHUB_STEP_SUMMARY
@@ -281,16 +755,16 @@ jobs:
           echo "Release \`xdoc-corpus\`: \`$ASSET\` and \`xdoc-corpus-latest.tar.zst\`" >> $GITHUB_STEP_SUMMARY
 
   # ==========================================================================
-  # Job 4: Summary
+  # Job 6: Summary
   # ==========================================================================
   summary:
-    needs: [resolve-commit, build-allcerts]
+    needs: [resolve-commit, build-allcerts-amd64, build-allcerts-arm64, create-manifest]
     runs-on: ubuntu-latest
     if: always()
     steps:
       - name: Print summary
         run: |
-          echo "## Build Summary (allcerts, linux/amd64)" >> $GITHUB_STEP_SUMMARY
+          echo "## Build Summary (allcerts, Multi-Platform)" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "| Item | Value |" >> $GITHUB_STEP_SUMMARY
           echo "|------|-------|" >> $GITHUB_STEP_SUMMARY
@@ -302,38 +776,44 @@ jobs:
           elif [ -z "${{ inputs.acl2_ref }}" ]; then
             echo "| Additional Tag | \`latest\` (auto) |" >> $GITHUB_STEP_SUMMARY
           fi
+          echo "| acl2-docker | \`${{ needs.resolve-commit.outputs.docker_commit }}\` (\`${{ needs.resolve-commit.outputs.docker_ref }}\`) |" >> $GITHUB_STEP_SUMMARY
+          echo "| linux/amd64 build | ${{ needs.build-allcerts-amd64.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| linux/arm64 build | ${{ needs.build-allcerts-arm64.result }} |" >> $GITHUB_STEP_SUMMARY
           if [ -n "${{ inputs.cert_jobs }}" ]; then
-            echo "| Cert Jobs | \`-j${{ inputs.cert_jobs }}\` |" >> $GITHUB_STEP_SUMMARY
+            echo "| Cert Jobs | \`-j${{ inputs.cert_jobs }}\` (each runner) |" >> $GITHUB_STEP_SUMMARY
           else
-            echo "| Cert Jobs | all runner cores |" >> $GITHUB_STEP_SUMMARY
+            echo "| Cert Jobs | all cores of each runner |" >> $GITHUB_STEP_SUMMARY
           fi
           echo "| Push to Registry | ${{ inputs.push_to_registry }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Build Information | artifacts \`acl2-allcerts-build-info-${{ needs.resolve-commit.outputs.image_tag }}-{amd64,arm64}\` of this run (for each build that succeeded) |" >> $GITHUB_STEP_SUMMARY
 
-          if [ "${{ needs.build-allcerts.result }}" != "success" ]; then
+          if [ "${{ needs.build-allcerts-amd64.result }}" != "success" ] || \
+             [ "${{ needs.build-allcerts-arm64.result }}" != "success" ]; then
             echo "" >> $GITHUB_STEP_SUMMARY
-            echo "**Build did not succeed; see the build-allcerts job for details.**" >> $GITHUB_STEP_SUMMARY
+            echo "**A build job did not succeed, so no manifest was created and no corpus was published; see the build-allcerts-* jobs for details.**" >> $GITHUB_STEP_SUMMARY
             exit 0
           fi
 
           if [ "${{ inputs.push_to_registry }}" = "true" ]; then
-            echo "| Digest | \`${{ needs.build-allcerts.outputs.digest }}\` |" >> $GITHUB_STEP_SUMMARY
+            echo "| Tags | \`${{ needs.create-manifest.outputs.tags }}\` |" >> $GITHUB_STEP_SUMMARY
+            echo "| Manifest Digest | \`${{ needs.create-manifest.outputs.digest }}\` |" >> $GITHUB_STEP_SUMMARY
             echo "" >> $GITHUB_STEP_SUMMARY
 
-            echo "## Pull Commands" >> $GITHUB_STEP_SUMMARY
+            echo "## Pull Command" >> $GITHUB_STEP_SUMMARY
             echo "" >> $GITHUB_STEP_SUMMARY
             echo "\`\`\`bash" >> $GITHUB_STEP_SUMMARY
+            echo "# Multi-platform image (Docker picks the architecture)" >> $GITHUB_STEP_SUMMARY
             echo "docker pull ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ needs.resolve-commit.outputs.image_tag }}" >> $GITHUB_STEP_SUMMARY
             echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
             echo "" >> $GITHUB_STEP_SUMMARY
-            echo "This image is linux/amd64 only and contains all regression books" >> $GITHUB_STEP_SUMMARY
-            echo "with their certifications, plus the STP and Z3 solvers.  See INSTALL.md." >> $GITHUB_STEP_SUMMARY
+            echo "linux/amd64 and linux/arm64.  Contains all regression books with" >> $GITHUB_STEP_SUMMARY
+            echo "their certifications, plus the STP and Z3 solvers.  See INSTALL.md." >> $GITHUB_STEP_SUMMARY
             echo "" >> $GITHUB_STEP_SUMMARY
-            echo "Also pushed along the way:" >> $GITHUB_STEP_SUMMARY
-            echo "\`${{ env.REGISTRY }}/${{ env.KCERTS_IMAGE_NAME }}:${{ needs.resolve-commit.outputs.image_tag }}-amd64\`" >> $GITHUB_STEP_SUMMARY
-            echo "(the linux/amd64 half of the kcerts image; run the kcerts workflow" >> $GITHUB_STEP_SUMMARY
-            echo "to add the arm64 half and the multi-platform kcerts tags)." >> $GITHUB_STEP_SUMMARY
+            echo "Also pushed along the way, the two halves of the kcerts image:" >> $GITHUB_STEP_SUMMARY
+            echo "\`${{ env.REGISTRY }}/${{ env.KCERTS_IMAGE_NAME }}:${{ needs.resolve-commit.outputs.image_tag }}-amd64\` and \`-arm64\`" >> $GITHUB_STEP_SUMMARY
+            echo "(run the kcerts workflow to add the multi-platform kcerts tags)." >> $GITHUB_STEP_SUMMARY
           fi
 
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "---" >> $GITHUB_STEP_SUMMARY
-          echo "**Note:** built on a self-hosted runner; no SLSA attestation." >> $GITHUB_STEP_SUMMARY
+          echo "**Note:** built on self-hosted runners; no SLSA attestation." >> $GITHUB_STEP_SUMMARY

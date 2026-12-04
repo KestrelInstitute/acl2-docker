@@ -7,12 +7,11 @@ their own Ubuntu x86-64 machine.  Those workflows build:
 
 - `ghcr.io/kestrelinstitute/acl2-kcerts` (amd64 half): all books reachable
   from `kestrel/top` certified, with the STP and Z3 solvers included.
-- `ghcr.io/kestrelinstitute/acl2-allcerts`: a linux/amd64 image in which
-  **all books of the standard ACL2 regression are certified**, with STP and
-  Z3 included.
+- `ghcr.io/kestrelinstitute/acl2-allcerts` (amd64 half): **all books of
+  the standard ACL2 regression certified**, with STP and Z3 included.
 
-(For the macOS ARM64 runner used by the multi-platform and kcerts workflows,
-see [RUNNER-SETUP-MACOS-ARM64.md](RUNNER-SETUP-MACOS-ARM64.md).)
+(For the macOS ARM64 runner used by the multi-platform, kcerts and allcerts
+workflows, see [RUNNER-SETUP-MACOS-ARM64.md](RUNNER-SETUP-MACOS-ARM64.md).)
 
 **Why self-hosted:** a large book certification is far too big for
 GitHub-hosted runners (6-hour job limit, ~7 GB RAM, small disk).  These
@@ -26,8 +25,9 @@ builds want a beefy machine: many cores, lots of RAM, lots of disk.
 - **Docker Engine** installed (see Step 1).
 - **RAM:** 32 GB or more recommended.  Each parallel certification job is an
   SBCL process; a few books are memory-hungry.  A reasonable rule of thumb is
-  jobs ≈ min(cores, RAM / 4 GB); the workflow's `cert_jobs` input lets you
-  set this (blank = all cores).
+  jobs ≈ min(cores, RAM / 4 GB); the workflows' `cert_jobs` input lets you
+  set this (blank = all cores; a value applies to both runners, including
+  the Mac).
 - **Disk:** 200+ GB free for Docker (`/var/lib/docker`) recommended.  The
   allcerts image is tens of GB, and the build additionally holds
   intermediate layers and the Docker build cache.
@@ -198,9 +198,9 @@ gh workflow run docker-allcerts-selfhosted.yml \
 Or use the web UI at
 <https://github.com/KestrelInstitute/acl2-docker/actions/workflows/docker-allcerts-selfhosted.yml>.
 
-The `build-allcerts` job should be assigned to your machine.  (For the
-kcerts workflow it is the `build-kcerts-amd64` job; note that dispatching
-kcerts also requires the macOS ARM64 runner to be online.)  Expect the
+The `build-allcerts-amd64` job should be assigned to your machine.  (For
+the kcerts workflow it is the `build-kcerts-amd64` job.  Both workflows
+also need the macOS ARM64 runner to be online, for their arm64 jobs.)  Expect the
 first build to be slow (SBCL and STP are compiled from source before the
 certification even starts); later builds reuse those layers from the Docker
 cache.  On a large server the full regression itself takes on the order of
