@@ -13,17 +13,18 @@ download, and how fresh their ACL2 is:
 
 | Image | Certified books | Platforms | Download (approx.) | ACL2 version | Best for |
 |-------|-----------------|-----------|--------------------|--------------|----------|
-| `ghcr.io/kestrelinstitute/acl2` | none (all books present as source) | amd64, arm64 | 1 GB | master at build time; rebuilt occasionally | the smallest download; certifying your own choice of books |
-| `ghcr.io/kestrelinstitute/acl2-kcerts` | `kestrel/top` and everything it depends on, plus the STP and Z3 solvers | amd64, arm64 | 3 GB | master at build time; rebuilt occasionally | Apple Silicon (native arm64); the Kestrel libraries and Axe, ready to include |
-| `ghcr.io/kestrelinstitute/acl2-kcerts-nightly` | same as `acl2-kcerts` | amd64 | 3 GB | master as of its last nightly build (**nightly builds paused at present**) | the freshest ACL2 with the Kestrel libraries, on amd64 |
-| `ghcr.io/kestrelinstitute/acl2-allcerts` | the full `make regression` suite, plus STP and Z3, plus the xdoc agent corpus, the full manual for Emacs's `acl2-doc`, and the acl2-mcp server | amd64, arm64 | 6 GB | master at build time; rebuilt occasionally | everything pre-certified; agents (the acl2-mcp server, documentation lookup) |
-| `ghcr.io/kestrelinstitute/kestrel-allcerts-java` | everything in `acl2-allcerts` except the acl2-mcp server, plus the slow books that `make regression` skips, the Axe JVM examples, a JDK, and the Java class library the Axe JVM tools read | amd64, arm64 | 6 GB | **`testing-kestrel`** branch (Kestrel's development branch, synced with master roughly daily); rebuilt nightly when the branch has changed | everything pre-certified, and the Axe JVM tools (Formal Unit Tester, JVM lifter) ready to use |
+| `ghcr.io/kestrelinstitute/acl2` | none (all books present as source) | amd64, arm64 | 0.7 GB | master at build time; rebuilt occasionally | the smallest download; certifying your own choice of books |
+| `ghcr.io/kestrelinstitute/acl2-kcerts` | `kestrel/top` and everything it depends on, plus the STP and Z3 solvers | amd64, arm64 | 1.1 GB | master at build time; rebuilt occasionally | Apple Silicon (native arm64); the Kestrel libraries and Axe, ready to include |
+| `ghcr.io/kestrelinstitute/acl2-kcerts-nightly` | same as `acl2-kcerts` | amd64 | 1.1 GB | master as of its last nightly build (**nightly builds paused at present**) | the freshest ACL2 with the Kestrel libraries, on amd64 |
+| `ghcr.io/kestrelinstitute/acl2-allcerts` | the full `make regression` suite, plus STP and Z3, plus the xdoc agent corpus, the full manual for Emacs's `acl2-doc`, and the acl2-mcp server | amd64, arm64 | 2.1 GB | master at build time; rebuilt occasionally | everything pre-certified; agents (the acl2-mcp server, documentation lookup) |
+| `ghcr.io/kestrelinstitute/kestrel-allcerts-java` | everything in `acl2-allcerts` except the acl2-mcp server, plus the slow books that `make regression` skips, the Axe JVM examples, a JDK, and the Java class library the Axe JVM tools read | amd64, arm64 | 2.3 GB | **`testing-kestrel`** branch (Kestrel's development branch, synced with master roughly daily); rebuilt nightly when the branch has changed | everything pre-certified, and the Axe JVM tools (Formal Unit Tester, JVM lifter) ready to use |
 
-Download sizes are compressed; the images take roughly three times that
-on disk (tens of GB for the allcerts images).  Current sizes are shown on
-each package's page.  The exact ACL2 commit an image contains is in its
-`master-<sha>` tag, or for the Java image its `<sha>` tag (see "Image
-Tags" below).
+Download sizes are compressed.  Unpacked, the images take roughly three
+times that on disk (about 7 GB for the allcerts images), and under Docker
+Desktop, which also keeps the downloaded layers, about four times (about
+9 GB).  Current sizes are shown on each package's page.  The exact ACL2
+commit an image contains is in its `master-<sha>` tag, or for the Java
+image its `<sha>` tag (see "Image Tags" below).
 
 **Which one?**  On an amd64 machine wanting the Kestrel libraries, take
 `acl2-kcerts-nightly` (usually the freshest, though while its nightly
@@ -105,8 +106,8 @@ present as source and can be certified in the container as usual with
 Notes:
 
 - **Size**: these images are large (certificates plus compiled books for
-  their whole book set; tens of GB on disk for the allcerts images).  Make
-  sure Docker has enough disk before pulling.
+  their whole book set; about 7 GB on disk for the allcerts images, 9 GB
+  under Docker Desktop).  Make sure Docker has enough disk before pulling.
 - **Platform**: `acl2-kcerts`, `acl2-allcerts` and `kestrel-allcerts-java`
   are multi-platform (linux/amd64 and linux/arm64, each built natively), so
   Docker pulls the right one for your machine.  (`acl2-allcerts` tags
